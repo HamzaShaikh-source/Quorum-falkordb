@@ -24,6 +24,7 @@ from app.models.common import NodeKind, Status
 from app.services import federation as fed
 from app.services import roles
 from app.services import workspace as wsvc
+from app.services.access import handoff_visible
 from app.services.context_pack import estimate_tokens
 from app.services.mcp_guard import AuthError, _get_auth, effective_token, guarded  # noqa: F401
 
@@ -216,24 +217,33 @@ def quorum_status(token: str = "") -> Dict[str, Any]:
         actions = [n for n in visible if n.kind == NodeKind.ACTION]
         bad = [n for n in visible if n.status == Status.QUARANTINED]
         stale = [n for n in visible if getattr(n, "stale", False) and n.status == Status.HEALTHY]
-        pending_handoffs = sum(1 for h in store.handoffs if getattr(h.status, "value", h.status) == "PENDING")
+        pending_handoffs = sum(
+            1 for h in store.handoffs
+            if getattr(h.status, "value", h.status) == "PENDING" and handoff_visible(store, viewer, h)
+        )
         survey = dict(fed._fed(store)["survey"])
         epoch = store.epoch
-        saved = sum(c["baseline"] - c["tokens"] for c in store.calls if c.get("baseline", 0) > 0 and c.get("member_id") == auth.get("member_id"))
+        is_admin = auth["role"] == "human"
+        mid = auth.get("member_id")
+        saved = sum(
+            c["baseline"] - c["tokens"]
+            for c in store.calls
+            if c.get("baseline", 0) > 0 and (c.get("member_id") == mid if mid is not None else is_admin)
+        )
         wsv = wsvc.public_view(store)
-        me = next((m for m in wsv["members"] if m["id"] == auth.get("member_id")), None)
+        me = next((m for m in wsv["members"] if m["id"] == mid), None)
         team = next((t["name"] for t in wsv["teams"] if t["id"] == (me or {}).get("team_id")), None)
         links = [
             lk for lk in wsv["links"]
-            if not auth.get("member_id") or auth["member_id"] in (lk["a"], lk["b"])
+            if (mid in (lk["a"], lk["b"]) if mid is not None else is_admin)
         ]
     names = {m["id"]: m["name"] for m in wsv["members"]}
     shared = []
     for lk in links:
-        peer_id = lk["b"] if lk["a"] == auth.get("member_id") else lk["a"]
+        peer_id = lk["b"] if lk["a"] == mid else lk["a"]
         shared.append(f"{names.get(peer_id, peer_id)} ({lk['scope']}{', paused' if lk['paused'] else ''})")
-    inbox_n = fed.pending_count(store)
-    conns = fed.connections(store)
+    inbox_n = fed.pending_count(store) if is_admin else 0
+    conns = fed.connections(store) if is_admin else []
     capture = survey.get("auto_remember")
     lines = [
         f"You: {_who(auth)}, {roles.level_name(auth['role'])}" + (f", team {team}" if team else "") + f". Workspace: {wsv['org']}.",
@@ -466,8 +476,12 @@ def quorum_respond(request_id: str, decision: str, level: str = "contributor", t
     if d not in ("approve", "decline"):
         return {"error": "decision must be 'approve' or 'decline'.", "success": False}
     try:
-        tid = _team(store, team)["id"] if team else None
-        r = fed.respond(store, request_id, d == "approve", _role(level), tid)
+        if d == "approve":
+            tid = _team(store, team)["id"] if team else None
+            chosen_role = _role(level)
+            r = fed.respond(store, request_id, True, chosen_role, tid)
+        else:
+            r = fed.respond(store, request_id, False)
     except (wsvc.WorkspaceError, fed.FedError) as e:
         return _fail(e)
     text = (

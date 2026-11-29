@@ -61,6 +61,7 @@ def get_client():
                     port=u.port or 6379,
                     username=u.username,
                     password=u.password,
+                    ssl=(u.scheme == "rediss"),
                     socket_connect_timeout=1,
                     socket_timeout=4,
                     retry=Retry(NoBackoff(), 0),  # fail fast: a down database must be reported in a second, not after backoff
@@ -101,6 +102,7 @@ def check_health(force: bool = False) -> Dict[str, Any]:
             port=u.port or 6379,
             username=u.username,
             password=u.password,
+            ssl=(u.scheme == "rediss"),
             socket_connect_timeout=1,
             socket_timeout=2,
             retry=Retry(NoBackoff(), 0),
@@ -127,12 +129,13 @@ def check_health(force: bool = False) -> Dict[str, Any]:
                 conn.close()
             except Exception:
                 pass
-    result["latency_ms"] = round((time.time() - t0) * 1000, 1)
-    with _health_lock:
-        _health.update(result)
-        _health["checked_at"] = time.time()
-        _health_refreshing = False
-        return dict(_health)
+        result["latency_ms"] = round((time.time() - t0) * 1000, 1)
+        with _health_lock:
+            _health.update(result)
+            _health["checked_at"] = time.time()
+            _health_refreshing = False
+            snap = dict(_health)
+    return snap
 
 
 def require_db() -> None:

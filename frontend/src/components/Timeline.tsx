@@ -69,13 +69,20 @@ export function Timeline() {
   const value = asOf ?? end;
 
   function seek(v: number) {
+    if (playing) {
+      if (timer.current) clearInterval(timer.current);
+      timer.current = null;
+      setPlaying(false);
+    }
     if (debounce.current) clearTimeout(debounce.current);
-    debounce.current = setTimeout(() => void goToTime(v >= end - 400 ? null : v), 90);
+    const ts = Math.round(v);
+    debounce.current = setTimeout(() => void goToTime(ts >= end - 400 ? null : ts), 90);
   }
 
   function togglePlay() {
     if (playing) {
       if (timer.current) clearInterval(timer.current);
+      timer.current = null;
       setPlaying(false);
       return;
     }
@@ -86,11 +93,12 @@ export function Timeline() {
       v += step;
       if (v >= end) {
         if (timer.current) clearInterval(timer.current);
+        timer.current = null;
         setPlaying(false);
         void goToTime(null);
         return;
       }
-      void goToTime(v);
+      void goToTime(Math.round(v));
     }, 220);
   }
 

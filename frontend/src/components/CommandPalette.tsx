@@ -81,22 +81,26 @@ function PaletteBody() {
       { id: 't-insights', group: 'go', label: 'Graph insights', icon: 'chart', run: view('console', 'insights') },
       ...(signedInWithToken() ? [{ id: 'signout', group: 'go' as const, label: 'Sign out of this hub', icon: 'lock', run: () => { signOut(); window.location.reload(); } }] : []),
       { id: 'landing', group: 'go', label: 'Back to the landing page', icon: 'logo', run: () => go('landing') },
-      ...(['inject_poison', 'run_agents', 'audit', 'supersede', 'restore', 'reset'] as const).map((step) => ({
-        id: `s-${step}`,
-        group: 'story' as const,
-        label: copy.scenario.steps[step] ?? step,
-        hint: copy.scenario.hints[step],
-        icon: step === 'reset' ? 'refresh' : step === 'restore' ? 'rollback' : 'play',
-        run: () => void runStep(step).catch(() => st().pushToast(copy.errors.generic('ERROR', 'That step could not run.'))),
-      })),
-      {
-        id: 's-auto',
-        group: 'story',
-        label: autopilot ? copy.scenario.autopilotStop : copy.scenario.autopilot,
-        hint: copy.scenario.autopilotHint,
-        icon: autopilot ? 'pause' : 'play',
-        run: () => (autopilot ? stopAutopilot() : void startAutopilot()),
-      },
+      ...(story
+        ? [
+            ...(['inject_poison', 'run_agents', 'audit', 'supersede', 'restore', 'reset'] as const).map((step) => ({
+              id: `s-${step}`,
+              group: 'story' as const,
+              label: copy.scenario.steps[step] ?? step,
+              hint: copy.scenario.hints[step],
+              icon: step === 'reset' ? 'refresh' : step === 'restore' ? 'rollback' : 'play',
+              run: () => void runStep(step).catch(() => st().pushToast(copy.errors.generic('ERROR', 'That step could not run.'))),
+            })),
+            {
+              id: 's-auto',
+              group: 'story' as const,
+              label: autopilot ? copy.scenario.autopilotStop : copy.scenario.autopilot,
+              hint: copy.scenario.autopilotHint,
+              icon: autopilot ? 'pause' : 'play',
+              run: () => (autopilot ? stopAutopilot() : void startAutopilot()),
+            },
+          ]
+        : []),
       { id: 'c-fit', group: 'canvas', label: copy.canvas.fit, hint: 'F', icon: 'fit', run: () => graphBus.fit.emit() },
       { id: 'c-layout', group: 'canvas', label: copy.canvas.relayout, icon: 'refresh', run: () => graphBus.relayout.emit() },
       { id: 'c-list', group: 'canvas', label: `Toggle ${copy.canvas.list.toLowerCase()}`, hint: 'L', icon: 'list', run: () => st().set({ listView: !st().listView }) },

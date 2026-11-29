@@ -164,7 +164,7 @@ function Shell() {
   }, []);
 
   useEffect(() => {
-    if (!loaded) return;
+    if (!loaded || !useStore.getState().story) return;
     let want = false;
     try {
       want = sessionStorage.getItem('quorum:autoplay') === '1';

@@ -5,7 +5,7 @@ export const NODE_H = 54;
 export const COL_X = [0, 206, 412, 618];
 export const GAP_Y = 68;
 
-export const KIND_COL: Record<string, number> = { source: 0, fact: 1, conclusion: 2, action: 3 };
+export const KIND_COL: Record<string, number> = { source: 0, fact: 1, conclusion: 2, action: 3, alert: 3 };
 export const colOf = (n: Pick<GraphNode, 'kind'>) => KIND_COL[n.kind] ?? 1;
 
 export interface Pos {
@@ -55,7 +55,7 @@ export function layoutAll(nodes: GraphNode[], edges: GraphEdge[]): Record<string
     ),
   );
 
-  for (const kind of ['conclusion', 'action'] as const) {
+  for (const kind of ['conclusion'] as const) {
     const col = nodes.filter((n) => n.kind === kind);
     const wants: { id: string; want: number }[] = [];
     col.forEach((n, i) => {
@@ -65,6 +65,14 @@ export function layoutAll(nodes: GraphNode[], edges: GraphEdge[]): Record<string
     const placed = spread(wants, GAP_Y);
     Object.assign(y, placed);
   }
+
+  const col3 = nodes.filter((n) => n.kind === 'action' || n.kind === 'alert');
+  const col3Wants: { id: string; want: number }[] = [];
+  col3.forEach((n, i) => {
+    const ref = n.kind === 'alert' ? mean(children.get(n.id) ?? []) : mean(parents.get(n.id) ?? []);
+    col3Wants.push({ id: n.id, want: ref ?? i * GAP_Y });
+  });
+  Object.assign(y, spread(col3Wants, GAP_Y));
 
   const out: Record<string, Pos> = {};
   for (const n of nodes) out[n.id] = { x: COL_X[colOf(n)] ?? 0, y: y[n.id] ?? 0 };

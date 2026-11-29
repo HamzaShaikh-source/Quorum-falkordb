@@ -217,10 +217,10 @@ class Tenant {
   }
 
   /* ---- graph helpers ---- */
-  outgoing(id: string, types: string[] = ['LEADS_TO', 'SUPPORTS']) {
+  outgoing(id: string, types: string[] = ['LEADS_TO', 'SUPPORTS', 'FROM_SOURCE']) {
     return [...this.edges.values()].filter((e) => e.source === id && types.includes(e.type));
   }
-  incoming(id: string, types: string[] = ['LEADS_TO', 'SUPPORTS']) {
+  incoming(id: string, types: string[] = ['LEADS_TO', 'SUPPORTS', 'FROM_SOURCE']) {
     return [...this.edges.values()].filter((e) => e.target === id && types.includes(e.type));
   }
   descendants(rootId: string): Map<string, number> {
@@ -840,6 +840,7 @@ export class MockBackend {
       return ok(clone(acts), rid);
     }
     if (post && (x = m(/^actions\/([^/]+)\/approve-correction$/))) {
+      if (p.role !== 'human') return err(403, 'FORBIDDEN_ROLE', 'Only a human may approve corrections.', rid);
       const id = decodeURIComponent(x[1] as string);
       const node = t.nodes.get(id);
       if (!node) return err(404, 'NOT_FOUND', `Action ${id} not found`, rid);

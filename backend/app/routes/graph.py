@@ -1,7 +1,7 @@
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
-from app.auth import get_auth_context, AuthContext
+from app.auth import get_auth_context, AuthContext, require_role
 from app.models.graph import GraphResponse, NodeDetailResponse, StatusHistoryEntry
 from app.models.common import ErrorCode, Status
 
@@ -18,15 +18,16 @@ router = APIRouter()
 def get_graph(as_of: Optional[int] = None, auth: AuthContext = Depends(get_auth_context)):
     store = get_graph_store(tenant=auth.tenant)
     now_ms = int(time.time() * 1000)
-    if as_of is not None:
-        nodes = store.get_as_of(as_of)
-    else:
-        nodes = list(store.nodes.values())
+    with store._lock:
+        if as_of is not None:
+            nodes = store.get_as_of(as_of)
+        else:
+            nodes = list(store.nodes.values())
 
-    viewer = ws.viewer_for(store, auth.member_id)
-    nodes = [n for n in nodes if viewer.can_see(n)]
-    node_ids = {n.id for n in nodes}
-    edges = [e for e in store.edges if e.source in node_ids and e.target in node_ids]
+        viewer = ws.viewer_for(store, auth.member_id)
+        nodes = [n for n in nodes if viewer.can_see(n)]
+        node_ids = {n.id for n in nodes}
+        edges = [e for e in store.edges if e.source in node_ids and e.target in node_ids]
 
     return GraphResponse(
         contract_version=settings.CONTRACT_VERSION,
@@ -82,7 +83,7 @@ def get_node(node_id: str, auth: AuthContext = Depends(get_auth_context)):
         curr_id = parent_node.id
 
     # Descendants count
-    descendant_count = sum(1 for e in edges if e.source == node_id)
+    descendant_count = sum(1 for e in edges if e.source == node_id and e.target in all_nodes)
 
     status_history = [
         StatusHistoryEntry(
@@ -132,7 +133,7 @@ class GraphRestoreResponse(BaseModel):
 @router.post("/graph/restore", response_model=GraphRestoreResponse)
 def restore_graph(
     payload: GraphRestoreRequest,
-    auth: AuthContext = Depends(get_auth_context),
+    auth: AuthContext = Depends(require_role(["auditor", "human"])),
 ):
     from app.services.auditor import auditor_service
     target_id = payload.root_id or payload.node_id
@@ -140,17 +141,20 @@ def restore_graph(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Either root_id or node_id must be provided.")
     store = get_graph_store(tenant=auth.tenant)
     with store._lock:
-        if target_id not in store.nodes:
+        target = store.nodes.get(target_id)
+        viewer = ws.viewer_for(store, auth.member_id)
+        if target is None or not viewer.can_see(target):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail={"error": {"code": ErrorCode.NOT_FOUND.value, "message": f"Node '{target_id}' not found."}},
             )
         restored = auditor_service.restore(store, target_id, tenant=auth.tenant)
         store.commit()
+        visible_restored = [nid for nid in restored if nid in store.nodes and viewer.can_see(store.nodes[nid])]
         return GraphRestoreResponse(
             success=True,
             root_id=target_id,
-            restored_nodes=restored,
-            restored_count=len(restored),
+            restored_nodes=visible_restored,
+            restored_count=len(visible_restored),
             epoch=store.epoch,
         )

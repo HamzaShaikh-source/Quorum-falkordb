@@ -47,6 +47,7 @@ class ActionInfo(BaseModel):
     payload: Dict[str, Any] = Field(default_factory=dict)
     delivery_error: Optional[str] = None
     execution_attempts: int = 0
+    execution_lease_owner: Optional[str] = None
     execution_lease_until: Optional[int] = None
     compensation: Optional[CompensationInfo] = None
     correction_notice: Optional[Dict[str, Any]] = None

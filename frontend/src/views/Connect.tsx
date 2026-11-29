@@ -290,8 +290,9 @@ function Feeds() {
 
   const source = paused ? frozen : activity;
   const rows = useMemo(() => source.filter((a) => (who === 'all' || a.memberId === who) && (tool === 'all' || a.tool === tool)), [source, who, tool]);
-  const turns = chats[chatId] ?? [];
-  const m = members.find((x) => x.id === chatId);
+  const effectiveChatId = chatId && members.some((x) => x.id === chatId) ? chatId : (members[0]?.id ?? '');
+  const turns = chats[effectiveChatId] ?? [];
+  const m = members.find((x) => x.id === effectiveChatId);
 
   return (
     <section className="card wide cn-feeds" aria-label="Live activity and chats">

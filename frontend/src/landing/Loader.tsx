@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { landing } from '../copy/landing';
 import { prefersReduced } from './hooks';
 
@@ -16,11 +16,16 @@ export function useLoaderNeeded(): boolean {
 export function Loader({ onDone }: { onDone: () => void }) {
   const [pct, setPct] = useState(0);
   const [leaving, setLeaving] = useState(false);
+  const onDoneRef = useRef(onDone);
+  useEffect(() => {
+    onDoneRef.current = onDone;
+  }, [onDone]);
 
   useEffect(() => {
     const start = performance.now();
     const dur = 1500;
     let raf = 0;
+    let doneTimer: ReturnType<typeof setTimeout> | null = null;
     const tick = (now: number) => {
       const t = Math.min(1, (now - start) / dur);
       const eased = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
@@ -33,12 +38,15 @@ export function Loader({ onDone }: { onDone: () => void }) {
         } catch {
           /* ignore */
         }
-        setTimeout(onDone, 520);
+        doneTimer = setTimeout(() => onDoneRef.current(), 520);
       }
     };
     raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [onDone]);
+    return () => {
+      cancelAnimationFrame(raf);
+      if (doneTimer) clearTimeout(doneTimer);
+    };
+  }, []);
 
   return (
     <div className={`lp-loader${leaving ? ' leaving' : ''}`} role="status" aria-live="polite" aria-label={`${landing.loader.label} ${pct} percent`}>

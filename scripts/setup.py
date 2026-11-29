@@ -182,7 +182,7 @@ def start_beacon(admin_token: str) -> str:
         try:
             old = int(pidfile.read_text())
             if sys.platform == "win32":
-                alive = subprocess.run(["tasklist", "/FI", f"PID eq {old}"], capture_output=True, text=True).stdout.count(str(old)) > 0
+                alive = f'"{old}"' in subprocess.run(["tasklist", "/FI", f"PID eq {old}", "/FO", "CSV", "/NH"], capture_output=True, text=True).stdout
             else:
                 os.kill(old, 0)
                 alive = True
@@ -190,15 +190,17 @@ def start_beacon(admin_token: str) -> str:
                 return f"already running (pid {old})"
         except (OSError, ValueError):
             pass
-    log = open(STATE / "beacon.log", "ab")
     cmd = [sys.executable, str(ROOT / "scripts" / "quorum_beacon.py"), "--hub", API]
     env = {**os.environ, "QUORUM_ADMIN_TOKEN": admin_token}
-    kw = {"stdout": log, "stderr": log, "stdin": subprocess.DEVNULL, "env": env, "cwd": ROOT}
+    kw = {"stdin": subprocess.DEVNULL, "env": env, "cwd": ROOT}
     if sys.platform == "win32":
         kw["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
     else:
         kw["start_new_session"] = True
-    p = subprocess.Popen(cmd, **kw)
+    with open(STATE / "beacon.log", "ab") as log:
+        kw["stdout"] = log
+        kw["stderr"] = log
+        p = subprocess.Popen(cmd, **kw)
     pidfile.write_text(str(p.pid))
     return f"started (pid {p.pid})"
 

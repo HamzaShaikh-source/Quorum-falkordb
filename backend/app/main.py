@@ -13,7 +13,6 @@ if _repo_root not in sys.path:
 if _backend_dir not in sys.path:
     sys.path.insert(0, _backend_dir)
 
-import ipaddress
 import os
 import threading
 import time
@@ -31,7 +30,7 @@ from app import db
 from app.db import FalkorUnavailable
 from app.auth import resolve_token
 from app.graph.queries import sync_all
-from app.ratelimit import auth_failures, http_limiter
+from app.ratelimit import _is_trusted_proxy as _is_trusted_proxy, auth_failures, client_ip, http_limiter
 from app.services import console_audit
 from app.services.mcp_guard import record_event
 from app.models.common import ErrorCode
@@ -78,12 +77,21 @@ def _flusher(stop: threading.Event) -> None:
             # Discover persisted tenants too, so recovery does not wait for a user request after restart.
             for name in db.get_client().list_graphs():
                 if name.startswith("quorum:"):
-                    get_graph_store(name[len("quorum:"):])
+                    try:
+                        get_graph_store(name[len("quorum:"):])
+                    except Exception:
+                        pass
             with _stores_lock:
                 stores = list(_stores.values())
             for store in stores:
-                saga_worker.process_pending(store, tenant=store.tenant)
-            sync_all()
+                try:
+                    saga_worker.process_pending(store, tenant=store.tenant)
+                except Exception:
+                    pass
+                try:
+                    store.commit()
+                except Exception:
+                    pass
         except Exception:
             pass  # the next request reports FalkorDB being down; the failed diff is retried on the next pass
 
@@ -121,16 +129,6 @@ app = FastAPI(
     description="Quorum Graph Memory & Multi-Agent Coordination Engine",
     docs_url="/docs",
     openapi_url="/openapi.json",
-)
-
-# CORS configuration
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.cors_origin_list(),
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
-    expose_headers=["X-Request-Id"],
 )
 
 
@@ -181,6 +179,10 @@ def _problem(status_code: int, code: str, message: str, headers: dict | None = N
     return JSONResponse(status_code=status_code, content={"error": {"code": code, "message": message}}, headers=headers or {})
 
 
+class _PayloadTooLarge(Exception):
+    pass
+
+
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
     """Headers every response carries: no sniffing, no framing, no referrer, and API answers are never cached."""
@@ -193,56 +195,8 @@ async def security_headers(request: Request, call_next):
     return response
 
 
-def _is_trusted_proxy(host: str) -> bool:
-    if not host or host == "unknown":
-        return False
-    trusted = [p.strip() for p in (settings.TRUSTED_PROXIES or "").split(",") if p.strip()]
-    if not trusted:
-        return False
-    try:
-        ip = ipaddress.ip_address(host)
-        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-            ip = ip.ipv4_mapped
-    except ValueError:
-        return False
-    for t in trusted:
-        try:
-            if "/" in t:
-                if ip in ipaddress.ip_network(t, strict=False):
-                    return True
-            else:
-                tip = ipaddress.ip_address(t)
-                if isinstance(tip, ipaddress.IPv6Address) and tip.ipv4_mapped is not None:
-                    tip = tip.ipv4_mapped
-                if ip == tip:
-                    return True
-        except ValueError:
-            continue
-    return False
-
-
 def _client_ip(request: Request) -> str:
-    direct = request.client.host if request.client else "unknown"
-    if _is_trusted_proxy(direct):
-        forwarded = request.headers.get("x-forwarded-for")
-        if forwarded:
-            ips = [p.strip() for p in forwarded.split(",") if p.strip()]
-            for candidate in reversed(ips):
-                if not _is_trusted_proxy(candidate):
-                    try:
-                        ipaddress.ip_address(candidate)
-                        return candidate
-                    except ValueError:
-                        continue
-        real_ip = request.headers.get("x-real-ip")
-        if real_ip:
-            candidate = real_ip.strip()
-            try:
-                ipaddress.ip_address(candidate)
-                return candidate
-            except ValueError:
-                pass
-    return direct
+    return client_ip(request)
 
 
 @app.middleware("http")
@@ -278,8 +232,26 @@ async def edge_guard(request: Request, call_next):
                 return _problem(401, ErrorCode.UNAUTHENTICATED.value, "Invalid token in the Authorization header.", {"WWW-Authenticate": "Bearer"})
         elif settings.mcp_header_required():
             return _problem(401, ErrorCode.UNAUTHENTICATED.value, "This hub requires Authorization: Bearer <token> on /mcp.", {"WWW-Authenticate": "Bearer"})
+
+    seen_bytes = 0
+    orig_receive = getattr(request, "_receive", None)
+    if orig_receive is not None:
+        async def _capped_receive():
+            nonlocal seen_bytes
+            msg = await orig_receive()
+            if msg.get("type") == "http.request":
+                seen_bytes += len(msg.get("body", b""))
+                if seen_bytes > settings.MAX_BODY_BYTES:
+                    raise _PayloadTooLarge()
+            return msg
+
+        request._receive = _capped_receive
+
     t0 = time.time()
-    response = await call_next(request)
+    try:
+        response = await call_next(request)
+    except _PayloadTooLarge:
+        return _problem(413, "PAYLOAD_TOO_LARGE", f"Requests are limited to {settings.MAX_BODY_BYTES} bytes.")
     if response.status_code == 401:
         auth_failures.record(ip)
     elif request.method != "GET" and response.status_code < 400 and token:
@@ -327,8 +299,9 @@ async def falkordb_gate(request: Request, call_next):
 # Standardized error responses matching docs/CONTRACT.md
 @app.exception_handler(StarletteHTTPException)
 async def custom_http_exception_handler(request: Request, exc: StarletteHTTPException):
+    hdrs = dict(exc.headers) if exc.headers else None
     if isinstance(exc.detail, dict) and "error" in exc.detail:
-        return JSONResponse(status_code=exc.status_code, content=exc.detail)
+        return JSONResponse(status_code=exc.status_code, content=exc.detail, headers=hdrs)
 
     return JSONResponse(
         status_code=exc.status_code,
@@ -338,6 +311,7 @@ async def custom_http_exception_handler(request: Request, exc: StarletteHTTPExce
                 "message": str(exc.detail),
             }
         },
+        headers=hdrs,
     )
 
 
@@ -353,6 +327,17 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
             }
         },
     )
+
+
+# CORS configuration — registered AFTER all @app.middleware("http") functions so it wraps every response (including 401/413/429/503).
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origin_list(),
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+    expose_headers=["X-Request-Id"],
+)
 
 
 # Mount routes under /api

@@ -191,19 +191,26 @@ class Beacon:
         return body.get("accepted", 0) if code == 200 and isinstance(body, dict) else 0
 
     def run(self) -> None:
-        while not self.stop.is_set():
-            if self.identify():
-                self.send_once()
-            self.listen_for(self.interval)
-            self.report()
+        try:
+            while not self.stop.is_set():
+                if self.identify():
+                    self.send_once()
+                self.listen_for(self.interval)
+                self.report()
+        finally:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
 
 
 def main() -> int:
     root = Path(__file__).resolve().parent.parent
     env = {**load_env(root / ".env"), **os.environ}
+    api_port = env.get("QUORUM_API_PORT") or "8000"
     ap = argparse.ArgumentParser(description="Quorum LAN beacon")
-    ap.add_argument("--hub", default="http://127.0.0.1:8000", help="your hub, as seen from this machine")
-    ap.add_argument("--advertise", default=env.get("QUORUM_PUBLIC_URL") or f"http://{lan_ip()}:8000", help="the address other machines use to reach your hub")
+    ap.add_argument("--hub", default=f"http://127.0.0.1:{api_port}", help="your hub, as seen from this machine")
+    ap.add_argument("--advertise", default=env.get("QUORUM_PUBLIC_URL") or f"http://{lan_ip()}:{api_port}", help="the address other machines use to reach your hub")
     ap.add_argument("--token", default=env.get("QUORUM_ADMIN_TOKEN", ""), help="your admin token (default: QUORUM_ADMIN_TOKEN from .env)")
     ap.add_argument("--port", type=int, default=PORT)
     a = ap.parse_args()

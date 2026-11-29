@@ -62,7 +62,7 @@ def explain_blast_radius(root_id: str, token: str = "") -> Dict[str, Any]:
     except HTTPException:
         return {"error": "Node not found.", "success": False}
     with store._lock:
-        descendants = store.get_descendants(root_id, edge_types=["LEADS_TO", "SUPPORTS"])
+        descendants = store.get_descendants(root_id, edge_types=["LEADS_TO", "SUPPORTS", "FROM_SOURCE"])
         descendants = [n for n in descendants if _viewer(auth, store).can_see(n)]
     return {
         "epoch": store.epoch,

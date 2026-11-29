@@ -115,7 +115,6 @@ class GraphStore:
                     break
                 cv.wait(timeout=60)
             self._running = True
-            self._sync_target = self._req_gen
         try:
             n = self.persister.sync(request_id)
         except BaseException:
@@ -123,8 +122,9 @@ class GraphStore:
                 self._running = False
                 cv.notify_all()
             raise
+        committed = getattr(self.persister, "_committed_req_gen", mine)
         with cv:
-            self._done_gen = max(self._done_gen, getattr(self, "_sync_target", mine))
+            self._done_gen = max(self._done_gen, mine, committed)
             self._running = False
             cv.notify_all()
         return n
@@ -360,7 +360,7 @@ class GraphStore:
                 self.log_query("execute_guard", cypher, (time.time() - start) * 1000, 0, request_id)
                 return False
 
-            if action.status != Status.HEALTHY or not action.action:
+            if action.status != Status.HEALTHY or action.stale or not action.action:
                 self.log_query("execute_guard", cypher, (time.time() - start) * 1000, 0, request_id)
                 return False
 
@@ -394,14 +394,6 @@ class GraphStore:
                 return []
 
             now_ms = int(time.time() * 1000)
-
-            root.status = Status.QUARANTINED
-            root.quarantined_at = now_ms
-            root.released_at = None
-            root.quarantine_root = root_id
-            root.depth = 0
-
-            affected = [{"id": root.id, "status": Status.QUARANTINED, "depth": 0, "root_id": root_id}]
             causal = ("LEADS_TO", "SUPPORTS", "FROM_SOURCE")
 
             # The decisive traversal runs in FalkorDB: it returns every descendant and its hop depth. The in-process walk below
@@ -412,7 +404,17 @@ class GraphStore:
                 self.last_cascade_engine = "process"
             else:
                 self.last_cascade_engine = "falkordb"
+
+            root.status = Status.QUARANTINED
+            root.quarantined_at = now_ms
+            root.released_at = None
+            root.quarantine_root = root_id
+            root.depth = 0
+
+            affected = [{"id": root.id, "status": Status.QUARANTINED, "depth": 0, "root_id": root_id}]
             for cid, hop in sorted(reached.items(), key=lambda kv: (kv[1], kv[0])):
+                if cid == root_id:
+                    continue
                 child = self.nodes.get(cid)
                 if not child:
                     continue
@@ -464,17 +466,16 @@ class GraphStore:
                     if not p or p.status != Status.HEALTHY:
                         return []
 
+            # Collect only the restored root and nodes causally downstream of it before mutating status
+            descendants = {d.id for d in self.get_descendants(root_id, edge_types=causal_edge_types)}
+            candidate_nodes = {root_id}.union(descendants)
+
             restored = []
 
             # 1. Restore root
             root.status = Status.HEALTHY
             root.released_at = now_ms
             restored.append(root.id)
-
-            # Scoped resolution:
-            # Collect only the restored root and nodes causally downstream of it
-            descendants = {d.id for d in self.get_descendants(root_id, edge_types=causal_edge_types)}
-            candidate_nodes = {root_id}.union(descendants)
 
             # 2. Iterative propagation until fixed point (scoped strictly to candidate_nodes)
             changed = True

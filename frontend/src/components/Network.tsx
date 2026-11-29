@@ -15,9 +15,10 @@ const ORDER = ['agent', 'auditor', 'human'] as const;
 export function Network() {
   const qc = useQueryClient();
   const toast = useStore((s) => s.pushToast);
+  const role = useStore((s) => s.role);
   const [levels, setLevels] = useState<Record<string, string>>({});
-  const peers = useQuery({ queryKey: ['workspace', 'peers'], queryFn: getPeers, refetchInterval: 6000, enabled: API_MODE === 'live' });
-  const inbox = useQuery({ queryKey: ['workspace', 'inbox'], queryFn: getInbox, refetchInterval: 6000, enabled: API_MODE === 'live' });
+  const peers = useQuery({ queryKey: ['workspace', 'peers'], queryFn: getPeers, refetchInterval: 6000, enabled: API_MODE === 'live' && role === 'human' });
+  const inbox = useQuery({ queryKey: ['workspace', 'inbox'], queryFn: getInbox, refetchInterval: 6000, enabled: API_MODE === 'live' && role === 'human' });
   const refresh = () => void qc.invalidateQueries({ queryKey: ['workspace'] });
   const ask = useMutation({
     mutationFn: (name: string) => connectTo(name, ''),

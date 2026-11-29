@@ -48,6 +48,9 @@ class Persister:
         self.agents: Dict[str, str] = {}
         self.emb: Dict[str, str] = {}  # node id -> digest of the text its stored vector was computed from
         self._sync_lock = threading.Lock()
+        self._snap_seq = 0
+        self._written_seq = 0
+        self._committed_req_gen = 0
 
     @property
     def graph(self):
@@ -216,25 +219,25 @@ class Persister:
                 "calls": store.calls,
                 "agent_state": store.agent_state,
             }, sort_keys=True)
-            changed = self.checkpoint != _h(state)
-
-            cv = getattr(store, "_commit_cv", None)
-            if cv is not None:
-                with cv:
-                    if hasattr(store, "_sync_target"):
-                        store._sync_target = max(store._sync_target, store._req_gen)
-                    else:
-                        store._sync_target = store._req_gen
+            self._snap_seq += 1
+            my_seq = self._snap_seq
+            my_req_gen = getattr(store, "_req_gen", 0)
 
         with self._sync_lock:
+            if my_seq < self._written_seq:
+                return 0
+            changed = self.checkpoint != _h(state)
             if changed:
                 self._q("save_recovery_checkpoint", "MERGE (s:QCheckpoint {id:'state'}) SET s.json = $json",
                         {"json": state}, request_id)
                 self.checkpoint = _h(state)
-            return self._sync_diff(
+            wrote = self._sync_diff(
                 request_id,
                 snapshot=(cur_nodes, cur_edges, cur_hands, epoch, cur_ws, cur_calls, cur_agents, nodes_by_id, edges_by_id, hands_by_id),
-            ) + int(changed)
+            )
+            self._written_seq = my_seq
+            self._committed_req_gen = max(self._committed_req_gen, my_req_gen)
+            return wrote + int(changed)
 
     def _sync_diff(self, request_id: Optional[str] = None, snapshot: Optional[tuple] = None) -> int:
         """Writes everything that changed since the last sync. Returns the number of statements run."""
@@ -338,11 +341,13 @@ class Persister:
             )
             n_stmts += 1
 
+        vecs: Dict[str, Any] = {}
         if up_vec:
             vecs = embeddings.vectors_for([nodes_by_id[i] for i in up_vec])
             rows = [{"id": i, "vec": embeddings.as_list(vecs[i]), "d": embeddings.digest_for(nodes_by_id[i])} for i in up_vec if i in vecs]
-            self._q("store_embeddings", "UNWIND $rows AS row MATCH (n:QNode {id: row.id}) SET n.embedding = vecf32(row.vec), n.emb = row.d", {"rows": rows}, request_id)
-            n_stmts += 1
+            if rows:
+                self._q("store_embeddings", "UNWIND $rows AS row MATCH (n:QNode {id: row.id}) SET n.embedding = vecf32(row.vec), n.emb = row.d", {"rows": rows}, request_id)
+                n_stmts += 1
         if up_agents:
             rows = [{"id": k, "json": cur_agents[k]} for k in up_agents]
             self._q("save_agent_state", "UNWIND $rows AS row MERGE (a:QAgent {id: row.id}) SET a.json = row.json", {"rows": rows}, request_id)
@@ -373,7 +378,8 @@ class Persister:
         self.calls = {i: _h(js) for i, js in cur_calls.items()}
         self.agents = {k: _h(js) for k, js in cur_agents.items()}
         for i in up_vec:
-            self.emb[i] = embeddings.digest_for(nodes_by_id[i])
+            if i in vecs:
+                self.emb[i] = embeddings.digest_for(nodes_by_id[i])
         for i in del_nodes:
             self.emb.pop(i, None)
         if del_nodes:
@@ -389,3 +395,6 @@ class Persister:
         self.nodes, self.edges, self.handoffs, self.epoch, self.workspace, self.calls = {}, {}, {}, None, None, {}
         self.checkpoint = None
         self.agents, self.emb = {}, {}
+        self._snap_seq = 0
+        self._written_seq = 0
+        self._committed_req_gen = 0

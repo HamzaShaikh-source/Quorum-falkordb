@@ -157,6 +157,14 @@ export function applyEvent(prev: CoreState, ev: SseEvent): { state: CoreState; e
       effects.push({ kind: 'delta', ids: [n.id], edgeIds: [], delays: {} });
       break;
     }
+    case 'node_updated': {
+      const n = ev.data.node;
+      s = { ...s, nodes: { ...s.nodes, [n.id]: n } };
+      s = touch(s, ev, n.id);
+      effects.push({ kind: 'delta', ids: [n.id], edgeIds: [], delays: {} });
+      effects.push({ kind: 'invalidate', keys: ['actions', 'node', 'handoffs'] });
+      break;
+    }
     case 'edge_added': {
       const e = ev.data.edge;
       s = { ...s, edges: { ...s.edges, [e.id]: e } };
@@ -260,6 +268,39 @@ export function applyEvent(prev: CoreState, ev: SseEvent): { state: CoreState; e
       }
       s = pushFeed(s, ev, 'actions', d.confirmed ? 'good' : 'warn', copy.history.executed(lbl(s, d.action_id), d.confirmed), d.action_id);
       effects.push({ kind: 'invalidate', keys: ['actions', 'node'] });
+      break;
+    }
+    case 'correction_notice_created': {
+      const d = ev.data;
+      const n = s.nodes[d.action_id];
+      if (n?.action) {
+        s = {
+          ...s,
+          nodes: {
+            ...s.nodes,
+            [n.id]: { ...n, action: { ...n.action, correction_notice: d.notice } },
+          },
+        };
+        effects.push({ kind: 'delta', ids: [n.id], edgeIds: [], delays: {} });
+      }
+      effects.push({ kind: 'invalidate', keys: ['actions', 'node', 'handoffs'] });
+      break;
+    }
+    case 'correction_approved': {
+      const d = ev.data;
+      const n = s.nodes[d.action_id];
+      if (n?.action) {
+        const nextNotice = d.notice ?? (n.action.correction_notice ? { ...n.action.correction_notice, status: d.status } : undefined);
+        s = {
+          ...s,
+          nodes: {
+            ...s.nodes,
+            [n.id]: { ...n, action: { ...n.action, correction_notice: nextNotice } },
+          },
+        };
+        effects.push({ kind: 'delta', ids: [n.id], edgeIds: [], delays: {} });
+      }
+      effects.push({ kind: 'invalidate', keys: ['actions', 'node', 'handoffs'] });
       break;
     }
     case 'compensation_updated': {

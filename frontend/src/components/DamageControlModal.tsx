@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import type { CorrectionNotice } from '../api/schemas';
 import { approveCorrection } from '../state/endpoints';
@@ -13,20 +13,25 @@ interface DamageControlModalProps {
 
 export function DamageControlModal({ notice, onClose }: DamageControlModalProps) {
   const pushToast = useStore((s) => s.pushToast);
-  const [currentStatus, setCurrentStatus] = useState(notice.status);
 
   useEffect(() => {
+    const prev = document.activeElement as HTMLElement | null;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      prev?.focus?.();
+    };
   }, [onClose]);
 
   const dispatchMutation = useMutation({
     mutationFn: () => approveCorrection(notice.target_action_id),
-    onSuccess: (result) => {
-      setCurrentStatus(result.status);
+    onSuccess: () => {
       pushToast('Correction approved. Delivery is pending.');
       void queryClient.invalidateQueries({ queryKey: ['actions'] });
       void queryClient.invalidateQueries({ queryKey: ['handoffs'] });
@@ -36,6 +41,8 @@ export function DamageControlModal({ notice, onClose }: DamageControlModalProps)
       pushToast(`Failed to approve correction: ${err instanceof Error ? err.message : 'Unknown error'}`);
     },
   });
+
+  const currentStatus = dispatchMutation.data?.status ?? notice.status;
 
   const isDispatched = currentStatus === 'DISPATCHED';
   const isApproved = currentStatus === 'APPROVED_PENDING_DELIVERY';

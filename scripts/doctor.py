@@ -75,7 +75,7 @@ def main():
         try:
             from falkordb import FalkorDB
 
-            db = FalkorDB(host=host, port=port, username=u.username, password=u.password, socket_connect_timeout=2)
+            db = FalkorDB(host=host, port=port, username=u.username, password=u.password, ssl=(u.scheme == "rediss"), socket_connect_timeout=2)
             db.connection.ping()
             mods = db.connection.execute_command("MODULE", "LIST")
             names = [(m.get("name") if isinstance(m, dict) else m[1]) for m in mods]

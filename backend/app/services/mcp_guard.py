@@ -137,7 +137,8 @@ def guarded(fn):
                 if os.getenv("QUORUM_STANDALONE_MCP") == "1":
                     raise RuntimeError("Standalone MCP cannot safely share a writer with the API. Use embedded MCP in the supported single-process deployment.")
             bound_args = dict(sig.bind(*args, **kwargs).arguments)
-            who = effective_token(bound_args.get("token")) or "anonymous"
+            tok = effective_token(bound_args.get("token"))
+            who = tok if (tok and resolve_token(tok)) else "invalid"
             ok, wait = tool_limiter.allow(who)
             if not ok:
                 return {"error": f"Rate limit reached. Retry in {wait:.1f}s.", "success": False, "rate_limited": True, "retry_after": round(wait, 1)}
@@ -156,7 +157,7 @@ def guarded(fn):
         except FalkorUnavailable as e:
             raise RuntimeError(f"FALKORDB_UNAVAILABLE: {e.reason}. Start FalkorDB (docker compose up -d falkordb) and retry.")
         except Exception as e:
-            out = {"error": str(e), "success": False}
+            out = {"error": str(e)[:300], "success": False}
             try:
                 if "bound_args" in locals() and "t0" in locals():
                     _record(fn.__name__, bound_args, out, (time.time() - t0) * 1000)

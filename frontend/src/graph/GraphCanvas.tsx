@@ -83,12 +83,17 @@ export function GraphCanvas({ active }: { active: boolean }) {
       a.syncAll(g.nodes, g.edges, fit);
     };
     if (useStore.getState().loaded) sync(true);
+    const deltaTimers = new Set<ReturnType<typeof setTimeout>>();
     const offs = [
       graphBus.full.on(() => sync(true)),
       graphBus.delta.on((d) => {
         const st = useStore.getState();
         a.applyDelta(st.nodes, st.edges, d);
-        setTimeout(() => setMini(a.mini()), 60);
+        const t = setTimeout(() => {
+          deltaTimers.delete(t);
+          if (adapter.current) setMini(a.mini());
+        }, 60);
+        deltaTimers.add(t);
       }),
       graphBus.fit.on(() => a.fit(true)),
       graphBus.focus.on((id) => a.focus(id)),
@@ -103,6 +108,12 @@ export function GraphCanvas({ active }: { active: boolean }) {
     ];
     return () => {
       ro.disconnect();
+      if (miniRaf.current) {
+        cancelAnimationFrame(miniRaf.current);
+        miniRaf.current = 0;
+      }
+      deltaTimers.forEach(clearTimeout);
+      deltaTimers.clear();
       offs.forEach((o) => o());
       a.destroy();
       adapter.current = null;
@@ -178,6 +189,7 @@ export function GraphCanvas({ active }: { active: boolean }) {
     adapter.current?.setPath(pathIds);
   }, [pathIds]);
 
+  const previewIds = useStore((s) => s.previewIds);
   const preview = useQuery({
     queryKey: ['preview', hover],
     queryFn: () => getPreview(hover as string),
@@ -185,10 +197,15 @@ export function GraphCanvas({ active }: { active: boolean }) {
     staleTime: 1000,
   });
   useEffect(() => {
-    const ids = hover && preview.data && !asOf ? preview.data.node_ids : [];
-    adapter.current?.setDry(ids.length > 1 ? ids : []);
-    set({ previewIds: ids });
+    if (hover && preview.data && !asOf) {
+      set({ previewIds: preview.data.node_ids });
+    } else if (!hover) {
+      set({ previewIds: [] });
+    }
   }, [hover, preview.data, asOf, set]);
+  useEffect(() => {
+    adapter.current?.setDry(previewIds.length > 1 ? previewIds : []);
+  }, [previewIds]);
 
   const dry = preview.data;
 

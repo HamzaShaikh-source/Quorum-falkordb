@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, Query
 
 from app.auth import AuthContext, require_role
 from app.graph.queries import GRAPH_STATS, get_graph_store
+from app.services import workspace as ws
 
 router = APIRouter()
 
@@ -29,18 +30,17 @@ STATEMENTS = [
 ]
 
 
-def _pick_root(store, wanted: Optional[str]) -> Optional[str]:
-    if wanted and wanted in store.nodes:
-        return wanted
+def _pick_root(store, wanted: Optional[str], visible_ids: set[str]) -> Optional[str]:
+    if wanted is not None:
+        return wanted if wanted in visible_ids else None
     best, best_n = None, -1
-    with store._lock:
-        children: Dict[str, int] = {}
-        for e in store.edges:
-            if e.type.value in CAUSAL:
-                children[e.source] = children.get(e.source, 0) + 1
-        for nid, n in children.items():
-            if n > best_n and nid in store.nodes:
-                best, best_n = nid, n
+    children: Dict[str, int] = {}
+    for e in store.edges:
+        if e.type.value in CAUSAL and e.source in visible_ids and e.target in visible_ids:
+            children[e.source] = children.get(e.source, 0) + 1
+    for nid, n in children.items():
+        if n > best_n and nid in visible_ids:
+            best, best_n = nid, n
     return best
 
 
@@ -63,18 +63,23 @@ def proof(root: Optional[str] = Query(None, max_length=80), auth: AuthContext = 
             }
         except Exception as exc:  # noqa: BLE001
             out["database"] = {"error": str(exc)[:200]}
-    rid = _pick_root(store, root)
-    if rid is None:
-        out["comparison"] = None
-        out["note"] = "No causal edges yet. Remember a fact and derive from it, then call this again."
-        return out
-    t0 = time.perf_counter()
+    viewer = ws.viewer_for(store, auth.member_id)
     with store._lock:
+        visible_ids = {nid for nid, n in store.nodes.items() if viewer.can_see(n)}
+        rid = _pick_root(store, root, visible_ids)
+        if rid is None:
+            out["comparison"] = None
+            out["note"] = "No causal edges yet. Remember a fact and derive from it, then call this again."
+            return out
+        t0 = time.perf_counter()
         in_db = store.closure_in_falkordb(rid, CAUSAL, "out")
         db_ms = (time.perf_counter() - t0) * 1000
         t1 = time.perf_counter()
         in_proc = store._process_closure(rid, CAUSAL)
         proc_ms = (time.perf_counter() - t1) * 1000
+    if in_db is not None:
+        in_db = {k: v for k, v in in_db.items() if k in visible_ids}
+    in_proc = {k: v for k, v in in_proc.items() if k in visible_ids}
     out["comparison"] = {
         "root": rid,
         "falkordb": None if in_db is None else {"descendants": len(in_db), "max_depth": max(in_db.values(), default=0), "ms": round(db_ms, 2)},

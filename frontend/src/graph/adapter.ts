@@ -296,6 +296,7 @@ export class GraphAdapter {
     this.timers.forEach(clearTimeout);
     this.timers.clear();
     this.fresh.clear();
+    this.pendingEdges = {};
     const pos = layoutAll(nodes, edges);
     const sel = this.cy.$(':selected').map((n) => n.id());
     const statusMap = new Map<string, string>();
@@ -355,10 +356,25 @@ export class GraphAdapter {
     for (const eid of d.edgeIds) {
       const e = edges[eid];
       if (!e || this.cy.getElementById(eid).nonempty()) continue;
-      if (this.cy.getElementById(e.source).empty() || this.cy.getElementById(e.target).empty()) continue;
+      if (this.cy.getElementById(e.source).empty() || this.cy.getElementById(e.target).empty()) {
+        this.pendingEdges[eid] = e;
+        continue;
+      }
       this.cy.add({ group: 'edges', data: this.edgeData(e) });
       this.adopt(e);
     }
+    for (const [eid, e] of Object.entries(this.pendingEdges)) {
+      if (this.cy.getElementById(eid).nonempty()) {
+        delete this.pendingEdges[eid];
+        continue;
+      }
+      if (this.cy.getElementById(e.source).nonempty() && this.cy.getElementById(e.target).nonempty()) {
+        delete this.pendingEdges[eid];
+        this.cy.add({ group: 'edges', data: this.edgeData(e) });
+        this.adopt(e);
+      }
+    }
+    if (d.ids.length || d.edgeIds.length) this.applyCollapse();
   }
 
   /** A freshly added node moves once, next to its first parent, then stays put. */
@@ -390,6 +406,7 @@ export class GraphAdapter {
     this.later(reduced() ? 260 : 560, () => el.removeClass('pulse'));
   }
 
+  private pendingEdges: Record<string, GraphEdge> = {};
   private resizeRaf = 0;
 
   /** One instant refit after a layout change, so the whole graph stays visible without animating or flickering. */

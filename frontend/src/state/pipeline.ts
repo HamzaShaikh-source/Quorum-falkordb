@@ -159,10 +159,11 @@ async function resync() {
 
 export async function startSession(): Promise<void> {
   const gen = ++generation;
-  stopSession();
+  stopSession(false);
   const st = useStore.getState();
   st.set({ loaded: false, loadError: null, conn: 'connecting', asOf: null, past: null, compareBase: null, reportRoot: null, selectedId: null });
-  useStore.setState({ ...emptyCore() });
+  useStore.setState({ ...emptyCore(), navStack: [], navIdx: -1, resyncing: false });
+  void queryClient.cancelQueries();
   queryClient.clear();
   try {
     await loadConfig();
@@ -195,7 +196,8 @@ export async function startSession(): Promise<void> {
   }
 }
 
-export function stopSession() {
+export function stopSession(bumpGen = true) {
+  if (bumpGen) generation++;
   close?.();
   close = null;
   buffer = [];
@@ -205,6 +207,8 @@ export function stopSession() {
   }
   if (reconnectTimer) clearTimeout(reconnectTimer);
   reconnectTimer = null;
+  useStore.setState({ resyncing: false });
+  void queryClient.cancelQueries();
 }
 
 export async function switchTenant(tenant: string) {

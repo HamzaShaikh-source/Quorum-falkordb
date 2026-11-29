@@ -51,7 +51,8 @@ def stage_action(
 
     with store._lock:
         # 1. Atomic derivation check: all parents must exist and be HEALTHY
-        parents = [node_for(store, auth, pid) for pid in req.parent_ids]
+        parent_ids = list(dict.fromkeys(req.parent_ids))
+        parents = [node_for(store, auth, pid) for pid in parent_ids]
         if not parents or any(p.status != Status.HEALTHY or p.stale for p in parents):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -98,8 +99,8 @@ def stage_action(
                 type=EdgeType.LEADS_TO,
             ))
 
-    # 2. Evaluate Quorum Gate
-    gate_status, reason, handoff = quorum_gate.evaluate(store, action_node, tenant=auth.tenant)
+        # 2. Evaluate Quorum Gate while still holding store._lock so no concurrent execute sees an ungated action
+        quorum_gate.evaluate(store, action_node, tenant=auth.tenant)
 
     return action_node
 
@@ -146,22 +147,21 @@ def approve_correction(
             alert_node.label = f"Retraction approved, delivery pending: {action_id}"[:120]
             event_bus.publish(auth.tenant, "node_updated", {"node": alert_node.model_dump()})
 
-    with store.handoff_lock:
-        for h in store.handoffs:
-            if (h.context_root_id == action_id or (h.correction_notice and h.correction_notice.get("target_action_id") == action_id)) and h.kind == HandoffKind.ESCALATION:
-                h.status = HandoffStatus.COMPLETED
-                if h.correction_notice:
-                    h.correction_notice["status"] = "APPROVED_PENDING_DELIVERY"
-                event_bus.publish(auth.tenant, "handoff_updated", {"handoff": h.model_dump()})
+        with store.handoff_lock:
+            for h in store.handoffs:
+                if (h.context_root_id == action_id or (h.correction_notice and h.correction_notice.get("target_action_id") == action_id)) and h.kind == HandoffKind.ESCALATION:
+                    h.status = HandoffStatus.COMPLETED
+                    if h.correction_notice:
+                        h.correction_notice["status"] = "APPROVED_PENDING_DELIVERY"
+                    event_bus.publish(auth.tenant, "handoff_updated", {"handoff": h.model_dump()})
+
+        store.commit()
 
     event_bus.publish(
         auth.tenant,
         "correction_approved",
         {"action_id": action_id, "status": "APPROVED_PENDING_DELIVERY", "notice": notice},
     )
-
-    with store._lock:
-        store.commit()
 
     return {
         "status": "APPROVED_PENDING_DELIVERY",

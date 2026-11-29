@@ -1,7 +1,7 @@
 import { copy } from '../copy';
 import { tools } from '../copy/tools';
 import { graphBus } from '../graph/bus';
-import { navMove, useStore } from '../state/store';
+import { navMove, useStore, visibleGraph } from '../state/store';
 import { Icon } from './Icon';
 
 /** Back and forward through selections, plus where the selected node sits in the causal chain. */
@@ -9,9 +9,9 @@ export function Crumbs() {
   const idx = useStore((s) => s.navIdx);
   const stack = useStore((s) => s.navStack);
   const selected = useStore((s) => s.selectedId);
-  const nodes = useStore((s) => s.nodes);
+  const nodes = useStore((s) => visibleGraph(s).nodes);
   const set = useStore((s) => s.set);
-  const node = selected ? nodes[selected] : undefined;
+  const node = selected ? nodes.find((n) => n.id === selected) : undefined;
   const go = (d: -1 | 1) => {
     const id = navMove(d);
     if (id) graphBus.focus.emit(id);

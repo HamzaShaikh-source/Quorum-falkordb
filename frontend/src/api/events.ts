@@ -49,9 +49,13 @@ export function openEventStream(h: Handlers): () => void {
     openWhenHidden: true,
     headers: {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(h.lastSeq() > 0 ? { 'Last-Event-ID': String(h.lastSeq()) } : {}),
+      ...(h.lastSeq() > 0 ? { 'last-event-id': String(h.lastSeq()) } : {}),
     },
     async onopen(res) {
+      if (res.status === 401) {
+        h.onStatus('offline');
+        throw new Error('events 401');
+      }
       if (!res.ok) throw new Error(`events ${res.status}`);
       retryCount = 0;
       h.onStatus('live');
@@ -75,8 +79,13 @@ export function openEventStream(h: Handlers): () => void {
     },
     onclose() {
       h.onStatus('reconnecting');
+      throw new Error('SSE stream closed');
     },
-    onerror() {
+    onerror(err) {
+      if (err instanceof Error && err.message === 'events 401') {
+        h.onStatus('offline');
+        throw err;
+      }
       h.onStatus('reconnecting');
       retryCount++;
       const backoff = Math.min(30000, 1000 * Math.pow(1.5, Math.min(retryCount, 8)));

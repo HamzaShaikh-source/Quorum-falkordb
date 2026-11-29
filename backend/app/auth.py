@@ -26,7 +26,7 @@ def _member_token(token: str) -> Optional[dict]:
     if len(parts) < 3:
         return None
     tenant = "_".join(parts[1:-1])
-    if not re.match(r"^[a-z0-9][a-z0-9_-]{0,40}$", tenant):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,40}", tenant):
         return None
     from app.graph.queries import get_graph_store, tenant_exists
     from app.services import workspace
@@ -63,7 +63,7 @@ def resolve_token(token: str) -> Optional[dict]:
     if len(parts) == 2:
         return {"tenant": settings.DEFAULT_TENANT, "role": role, "agent_id": f"{role}_demo"}
     tenant = "_".join(parts[1:-1])
-    if not re.match(r"^[a-z0-9][a-z0-9_-]{0,40}$", tenant):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,40}", tenant):
         return None
     return {"tenant": tenant, "role": role, "agent_id": f"{role}_{tenant}"}
 

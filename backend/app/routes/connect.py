@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from app.auth import AuthContext, get_auth_context, require_role
 from app.config import settings
 from app.graph.queries import get_graph_store
-from app.ratelimit import RateLimiter
+from app.ratelimit import RateLimiter, client_ip
 from app.services import federation as fed
 
 router = APIRouter()
@@ -25,7 +25,7 @@ def _hub_store():
 
 
 def _ip(request: Request) -> str:
-    return request.client.host if request.client else "unknown"
+    return client_ip(request)
 
 
 class ConnectRequestIn(BaseModel):
@@ -105,7 +105,7 @@ def respond(request_id: str, body: RespondIn, auth: AuthContext = Depends(requir
 
 
 @router.get("/peers")
-def peers(auth: AuthContext = Depends(get_auth_context)) -> Dict[str, Any]:
+def peers(auth: AuthContext = Depends(require_role(["human"]))) -> Dict[str, Any]:
     store = get_graph_store(auth.tenant)
     fed.refresh_outbox(store)
     return {"hub": fed.hello(store), "peers": fed.list_peers(store), "outgoing": fed.outbox(store), "connections": fed.connections(store)}

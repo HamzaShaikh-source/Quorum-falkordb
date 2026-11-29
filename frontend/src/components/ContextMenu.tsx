@@ -57,10 +57,27 @@ export function ContextMenu() {
       run: () => {
         const g = visibleGraph(st);
         const adj = adjacency(g.nodes, g.edges);
-        const up = [...ancestors(adj, menu.id)];
-        const ordered = ['source', 'fact', 'conclusion', 'action'];
-        const chain = [...up, menu.id].sort(
-          (a, b) => ordered.indexOf(nodes[a]?.kind ?? 'action') - ordered.indexOf(nodes[b]?.kind ?? 'action'),
+        const byId = new Map(g.nodes.map((n) => [n.id, n]));
+        const up = ancestors(adj, menu.id);
+        up.add(menu.id);
+        const depth = new Map<string, number>();
+        const q = [menu.id];
+        depth.set(menu.id, 0);
+        while (q.length) {
+          const cur = q.shift()!;
+          const d = depth.get(cur) ?? 0;
+          for (const p of adj.inn.get(cur) ?? []) {
+            if (up.has(p) && (depth.get(p) ?? -1) < d + 1) {
+              depth.set(p, d + 1);
+              q.push(p);
+            }
+          }
+        }
+        const ordered = ['source', 'fact', 'conclusion', 'action', 'alert'];
+        const chain = [...up].sort(
+          (a, b) =>
+            (depth.get(b) ?? 0) - (depth.get(a) ?? 0) ||
+            ordered.indexOf(byId.get(a)?.kind ?? 'action') - ordered.indexOf(byId.get(b)?.kind ?? 'action'),
         );
         set({ selectedId: menu.id, pathIds: chain, tab: 'graph' });
       },

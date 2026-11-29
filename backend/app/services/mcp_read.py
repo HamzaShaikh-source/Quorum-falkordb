@@ -129,34 +129,42 @@ def delta(token: str = "") -> Dict[str, Any]:
         st = store.agent_state.get(_agent_key(auth))
         delivered = set(st["ids"]) if st else set()
         last_query = st["query"] if st else ""
-    if not st:
-        text = "nothing read yet: call retrieve_context first"
-        return {"epoch": store.epoch, "text": text, "invalidated": [], "tokens": estimate_tokens(text), "tokens_baseline": 0}
-    with store._lock:
-        nodes = {n.id: n for n in store.nodes.values()}
-    ids = cp.short_ids([n for n in nodes.values() if viewer.can_see(n)])
+        epoch_snap = store.epoch
+        if not st:
+            text = "nothing read yet: call retrieve_context first"
+            return {"epoch": epoch_snap, "text": text, "invalidated": [], "tokens": estimate_tokens(text), "tokens_baseline": 0}
+        nodes = dict(store.nodes)
+        visible_nodes = [n for n in nodes.values() if viewer.can_see(n)]
+    ids = cp.short_ids(visible_nodes)
     gone: List[str] = []
     for i in sorted(delivered):
         n = nodes.get(i)
         if n is None or not viewer.can_see(n) or n.status != Status.HEALTHY or n.stale:
-            why = "removed" if n is None else (n.status.value.lower() if n.status != Status.HEALTHY else "stale")
+            if n is None or not viewer.can_see(n):
+                why = "removed"
+            elif n.status != Status.HEALTHY:
+                why = n.status.value.lower()
+            else:
+                why = "stale"
             gone.append(f"✗ {ids.get(i, i)} no longer valid ({why})")
     still = {i for i in delivered if i in nodes and nodes[i].status == Status.HEALTHY and not nodes[i].stale and viewer.can_see(nodes[i])}
     p = cp.pack(store, last_query, budget=300, viewer=viewer, have_ids=still)
-    body = [f"# delta · epoch {store.epoch}"] + gone + (p["text"].split("\n")[1:] if p["ids"] else [])
-    if len(body) == 1:
-        body.append("no changes")
-    text = "\n".join(body)
-    _remember_delivery(store, auth, p["ids"])
     with store._lock:
-        st_entry = store.agent_state.get(_agent_key(auth))
-        existing = list(st_entry.get("ids", [])) if st_entry else []
+        epoch_out = store.epoch
+        body = [f"# delta · epoch {epoch_out}"] + gone + (p["text"].split("\n")[1:] if p["ids"] else [])
+        if len(body) == 1:
+            body.append("no changes")
+        text = "\n".join(body)
+        key = _agent_key(auth)
+        st_entry = store.agent_state.setdefault(key, {"ids": [], "query": last_query, "epoch": epoch_out})
+        existing = list(st_entry.get("ids", []))
         still_set = set(still)
         incoming_set = set(p["ids"])
         merged = [i for i in existing if i in still_set and i not in incoming_set] + list(p["ids"])
-        store.agent_state[_agent_key(auth)]["ids"] = merged[-500:]
+        st_entry["ids"] = merged[-500:]
+        st_entry["epoch"] = epoch_out
     return {
-        "epoch": store.epoch,
+        "epoch": epoch_out,
         "text": text,
         "invalidated": [g.split(" ")[1] for g in gone],
         "new": p["short_ids"],

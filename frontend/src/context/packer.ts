@@ -52,11 +52,12 @@ export function ragBaseline(g: Graph, query: string, k = 8): number {
 const KIND_CODE: Record<string, string> = { source: 'S', fact: 'F', conclusion: 'C', action: 'A' };
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
 
-/** Compact short ids: F1, C3. Stable for a given node order, shared by the map and the packed context. */
+/** Compact short ids: F1, C3. Stable and deterministic across reloads and backend/frontend. */
 export function shortIds(nodes: GraphNode[]): Map<string, string> {
+  const ordered = [...nodes].sort((a, b) => (a.valid_from ?? 0) - (b.valid_from ?? 0) || a.id.localeCompare(b.id));
   const counters: Record<string, number> = {};
   const out = new Map<string, string>();
-  for (const n of nodes) {
+  for (const n of ordered) {
     const k = KIND_CODE[n.kind] ?? 'N';
     counters[k] = (counters[k] ?? 0) + 1;
     out.set(n.id, `${k}${counters[k]}`);

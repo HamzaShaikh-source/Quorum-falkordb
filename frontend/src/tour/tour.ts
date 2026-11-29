@@ -77,11 +77,17 @@ const TOUR_STEPS: DriveStep[] = [
     onHighlightStarted: (el, _step, opts) => {
       useStore.getState().set({ view: 'console', tab: 'ledger' });
       if (!el || el.id === 'driver-dummy-element') {
-        setTimeout(() => {
-          if (opts?.driver?.getActiveIndex?.() === 3) {
-            opts.driver.drive(3);
-          }
-        }, 60);
+        const key = '__quorumTourRetry3';
+        const g = globalThis as unknown as Record<string, number>;
+        const tries = (g[key] ?? 0) + 1;
+        if (tries <= 10) {
+          g[key] = tries;
+          setTimeout(() => {
+            if (opts?.driver?.getActiveIndex?.() === 3) {
+              opts.driver.drive(3);
+            }
+          }, 60);
+        }
       }
     },
     popover: {
@@ -109,11 +115,17 @@ const TOUR_STEPS: DriveStep[] = [
     onHighlightStarted: (el, _step, opts) => {
       useStore.getState().set({ view: 'console', tab: 'ledger' });
       if (!el || el.id === 'driver-dummy-element' || !document.querySelector('#tour-damage-control')) {
-        setTimeout(() => {
-          if (opts?.driver?.getActiveIndex?.() === 4) {
-            opts.driver.drive(4);
-          }
-        }, 60);
+        const key = '__quorumTourRetry4';
+        const g = globalThis as unknown as Record<string, number>;
+        const tries = (g[key] ?? 0) + 1;
+        if (tries <= 10) {
+          g[key] = tries;
+          setTimeout(() => {
+            if (opts?.driver?.getActiveIndex?.() === 4) {
+              opts.driver.drive(4);
+            }
+          }, 60);
+        }
       }
     },
     popover: {
@@ -141,11 +153,17 @@ const TOUR_STEPS: DriveStep[] = [
     onHighlightStarted: (el, _step, opts) => {
       useStore.getState().set({ view: 'console', tab: 'graph' });
       if (!el || el.id === 'driver-dummy-element') {
-        setTimeout(() => {
-          if (opts?.driver?.getActiveIndex?.() === 5) {
-            opts.driver.drive(5);
-          }
-        }, 60);
+        const key = '__quorumTourRetry5';
+        const g = globalThis as unknown as Record<string, number>;
+        const tries = (g[key] ?? 0) + 1;
+        if (tries <= 10) {
+          g[key] = tries;
+          setTimeout(() => {
+            if (opts?.driver?.getActiveIndex?.() === 5) {
+              opts.driver.drive(5);
+            }
+          }, 60);
+        }
       }
     },
     popover: {

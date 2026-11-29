@@ -49,15 +49,27 @@ class TenantEventBuffer:
                     if isinstance(s, tuple):
                         q, loop = s
                         if loop and loop.is_running() and current_loop != loop:
-                            loop.call_soon_threadsafe(q.put_nowait, envelope)
+                            loop.call_soon_threadsafe(self._try_put, q, envelope)
                         else:
-                            q.put_nowait(envelope)
+                            self._try_put(q, envelope)
                     else:
-                        s.put_nowait(envelope)
+                        self._try_put(s, envelope)
                 except Exception:
                     pass
 
             return envelope
+
+    @staticmethod
+    def _try_put(q: asyncio.Queue, envelope: SSEEventEnvelope) -> None:
+        if q.full():
+            try:
+                q.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+        try:
+            q.put_nowait(envelope)
+        except asyncio.QueueFull:
+            pass
 
     def get_events_since(self, last_event_id: int) -> Optional[List[SSEEventEnvelope]]:
         with self._lock:
@@ -83,7 +95,7 @@ class TenantEventBuffer:
                 loop = asyncio.get_running_loop()
             except RuntimeError:
                 loop = None
-            q: asyncio.Queue = asyncio.Queue()
+            q: asyncio.Queue = asyncio.Queue(maxsize=5000)
             self.subscribers.append((q, loop))
             return q
 

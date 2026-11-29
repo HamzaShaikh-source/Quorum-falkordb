@@ -24,5 +24,9 @@ export const getCypher = (requestId: string) => api(S.CypherLog, 'GET', 'cypher-
 export const getBench = () => api(S.BenchResults, 'GET', 'bench/results');
 export const getDenied = () => api(S.DeniedDemo, 'GET', 'tenants/denied-demo');
 export const approveCorrection = (actionId: string) =>
-  api(z.any(), 'POST', `actions/${encodeURIComponent(actionId)}/approve-correction`);
+  api(
+    z.object({ status: z.string(), action_id: z.string(), notice: z.record(z.unknown()) }).passthrough(),
+    'POST',
+    `actions/${encodeURIComponent(actionId)}/approve-correction`,
+  );
 

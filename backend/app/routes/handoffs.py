@@ -53,7 +53,7 @@ def claim_handoff(
         anchor_ok = True
         if target.kind == HandoffKind.TASK and target.context_root_id:
             anchor = store.nodes.get(target.context_root_id)
-            if anchor and anchor.status != Status.HEALTHY:
+            if anchor is None or anchor.status != Status.HEALTHY or getattr(anchor, "stale", False):
                 anchor_ok = False
 
         is_claimable = anchor_ok and (
@@ -105,6 +105,7 @@ def review_handoff(
     auth: AuthContext = Depends(require_role(["human"])),
 ):
     store = get_graph_store(auth.tenant)
+    approved_notice = None
     with store._lock:
         with store.handoff_lock:
             target = next((h for h in store.handoffs if h.id == handoff_id), None)
@@ -112,6 +113,16 @@ def review_handoff(
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail={"error": {"code": ErrorCode.NOT_FOUND.value, "message": f"Handoff '{handoff_id}' not found."}},
+                )
+            if target.kind == HandoffKind.TASK:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={"error": {"code": ErrorCode.CONFLICT.value, "message": f"Task handoff '{handoff_id}' cannot be reviewed; claim it instead."}},
+                )
+            if target.status == HandoffStatus.COMPLETED:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={"error": {"code": ErrorCode.CONFLICT.value, "message": f"Handoff '{handoff_id}' was already completed."}},
                 )
 
             target.status = HandoffStatus.COMPLETED
@@ -128,19 +139,27 @@ def review_handoff(
                     if notice:
                         notice["status"] = "APPROVED_PENDING_DELIVERY"
                         action_node.correction_notice = notice
+                        approved_notice = (action_node.id, notice)
                     event_bus.publish(auth.tenant, "node_updated", {"node": action_node.model_dump()})
                 if target.correction_notice:
                     target.correction_notice["status"] = "APPROVED_PENDING_DELIVERY"
 
                 alert_node = store.nodes.get(f"alert_retraction_{target.context_root_id}")
                 if alert_node:
-                    alert_node.label = f"Retraction approved, delivery pending: {target.context_root_id}"
+                    alert_node.label = f"Retraction approved, delivery pending: {target.context_root_id}"[:120]
                     event_bus.publish(auth.tenant, "node_updated", {"node": alert_node.model_dump()})
 
+        store.commit()
         event_bus.publish(
             auth.tenant,
             "handoff_updated",
             {"handoff": target.model_dump()},
         )
+        if approved_notice is not None:
+            event_bus.publish(
+                auth.tenant,
+                "correction_approved",
+                {"action_id": approved_notice[0], "status": "APPROVED_PENDING_DELIVERY", "notice": approved_notice[1]},
+            )
 
         return target

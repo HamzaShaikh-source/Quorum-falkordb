@@ -143,7 +143,7 @@ function Hero() {
       </div>
 
       <Parallax speed={-0.04}>
-      <div className="lp-window" data-cursor="Live" role="img" aria-label={L.hero.windowLabel}>
+      <div className="lp-window" data-cursor="Live">
         <div className="lp-window-bar">
           <i />
           <i />

@@ -168,6 +168,7 @@ def stage_action(
     """
     g = get_graph(tenant_id, "commons")
     name = "stage_action"
+    parent_ids = list(dict.fromkeys(parent_ids))
     idempotency_key = idempotency_key or f"idem_{action_id}"
     payload_str = json.dumps(payload)
 
@@ -347,7 +348,7 @@ def cascade(tenant_id: str, root_fact_id: str, request_id: Optional[str] = None)
     # Query descendants with shortest path length (depth)
     cypher = """
     MATCH (root:Fact {id: $root_id})
-    OPTIONAL MATCH p = (root)-[:LEADS_TO|SUPPORTS*0..15]->(m:MemoryNode)
+    OPTIONAL MATCH p = (root)-[:LEADS_TO|SUPPORTS|FROM_SOURCE*0..]->(m:MemoryNode)
     WITH m, length(p) AS depth
     ORDER BY depth ASC
     WITH collect(DISTINCT {node: m, depth: depth}) AS items
@@ -356,6 +357,7 @@ def cascade(tenant_id: str, root_fact_id: str, request_id: Optional[str] = None)
     WHERE m IS NOT NULL
     SET m.status = 'QUARANTINED',
         m.quarantined_at = timestamp(),
+        m.released_at = null,
         m.quarantine_root = $root_id
     WITH collect(DISTINCT {id: m.id, labels: labels(m), depth: depth, executed: m.executed, reversibility: m.reversibility}) AS affected
     MATCH (meta:Meta {id: 'meta'})
@@ -572,9 +574,12 @@ def restore(tenant_id: str, root_fact_id: str, request_id: Optional[str] = None)
     g = get_graph(tenant_id, "commons")
     name = "restore"
 
-    # Step 1: Restore root fact
+    # Step 1: Restore root fact only if all its incoming causal parents are HEALTHY
     cypher_root = """
     MATCH (root:Fact {id: $root_id, status: 'QUARANTINED'})
+    OPTIONAL MATCH (p:MemoryNode)-[:LEADS_TO|SUPPORTS|FROM_SOURCE]->(root)
+    WITH root, collect(p) AS parents
+    WHERE ALL(parent IN parents WHERE parent.status = 'HEALTHY')
     SET root.status = 'HEALTHY', root.released_at = timestamp()
     RETURN root.id
     """
@@ -584,13 +589,15 @@ def restore(tenant_id: str, root_fact_id: str, request_id: Optional[str] = None)
     log_query("restore_root", cypher_root, ms, len(res_root.result_set), request_id)
 
     if not res_root.result_set:
-        return {"success": False, "error": "Root fact not in QUARANTINED state"}
+        return {"success": False, "error": "Root fact not in QUARANTINED state or parent not HEALTHY"}
 
-    # Step 2: Iterative parent-verified restore for descendants
+    # Step 2: Iterative parent-verified restore strictly for descendants of root_fact_id
     # Never restore executed actions (executed = true)
     cypher_iter = """
-    MATCH (p:MemoryNode)-[:LEADS_TO|SUPPORTS]->(m:MemoryNode {status: 'QUARANTINED'})
+    MATCH (root:Fact {id: $root_id})-[:LEADS_TO|SUPPORTS|FROM_SOURCE*1..]->(m:MemoryNode {status: 'QUARANTINED'})
     WHERE NOT (m:Action AND m.executed = true)
+    WITH DISTINCT m
+    MATCH (p:MemoryNode)-[:LEADS_TO|SUPPORTS|FROM_SOURCE]->(m)
     WITH m, collect(p) AS parents
     WHERE ALL(parent IN parents WHERE parent.status = 'HEALTHY')
     SET m.status = 'HEALTHY', m.released_at = timestamp()
@@ -599,7 +606,7 @@ def restore(tenant_id: str, root_fact_id: str, request_id: Optional[str] = None)
     restored_nodes = [root_fact_id]
     while True:
         t_iter = time.time()
-        res_iter = g.query(cypher_iter)
+        res_iter = g.query(cypher_iter, {"root_id": root_fact_id})
         ms_iter = (time.time() - t_iter) * 1000
         rows = len(res_iter.result_set)
         log_query("restore_descendant_pass", cypher_iter, ms_iter, rows, request_id)
@@ -1096,7 +1103,7 @@ def record_episode(
     """
     with _record_lock:
         g = get_graph(tenant_id, f"agent_{agent_id}:raw")
-        ts = ts_ms or int(time.time() * 1000)
+        ts = ts_ms if ts_ms is not None else int(time.time() * 1000)
         # Step 1: Merge session + create message node
         cypher_create = """
         MERGE (s:Session {id: $session_id})
@@ -1125,7 +1132,7 @@ def record_episode(
         # Step 2: Link previous message with NEXT (FalkorDB has no FOREACH)
         cypher_next = """
         MATCH (prev:Message {session_id: $session_id})
-        WHERE prev.id <> $message_id AND prev.ts < $ts
+        WHERE prev.id <> $message_id AND prev.ts <= $ts
         WITH prev ORDER BY prev.ts DESC LIMIT 1
         MATCH (m:Message {id: $message_id})
         CREATE (prev)-[:NEXT]->(m)
@@ -1209,8 +1216,9 @@ def score_procedure(
     MATCH (p:Procedure {id: $proc_id})
     SET p.uses = p.uses + 1,
         p.successes = p.successes + $inc_success,
-        p.failures = p.failures + $inc_failure,
-        p.rank = toFloat(p.successes + $inc_success + 1) / toFloat(p.uses + 3),
+        p.failures = p.failures + $inc_failure
+    WITH p
+    SET p.rank = toFloat(p.successes + 1) / toFloat(p.uses + 2),
         p.last_used_at = timestamp()
     RETURN p.id AS id, p.uses AS uses, p.successes AS successes,
            p.failures AS failures, p.rank AS rank

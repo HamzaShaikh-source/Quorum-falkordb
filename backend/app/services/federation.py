@@ -75,15 +75,19 @@ def check_peer_url(url: str) -> str:
     u = urlparse((url or "").strip())
     if u.scheme not in ("http", "https") or not u.hostname or u.username or u.password:
         raise FedError("A peer address must look like http://192.168.1.20:8000.")
-    base = f"{u.scheme}://{u.hostname}{':' + str(u.port) if u.port else ''}"
+    host = f"[{u.hostname}]" if ":" in u.hostname else u.hostname
+    base = f"{u.scheme}://{host}{':' + str(u.port) if u.port else ''}"
     if settings.PEERS_ALLOW_PUBLIC:
         return base
     try:
-        infos = socket.getaddrinfo(u.hostname, u.port or 80, proto=socket.IPPROTO_TCP)
+        infos = socket.getaddrinfo(u.hostname, u.port or (443 if u.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
     except OSError:
         raise FedError("That address does not resolve.")
     for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
+        raw_ip = info[4][0].split("%", 1)[0]
+        ip = ipaddress.ip_address(raw_ip)
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
         if not (ip.is_private or ip.is_loopback or ip.is_link_local):
             raise FedError("Peers must be on your local network (private addresses only).")
     return base
@@ -245,13 +249,17 @@ def collect(store, request_id: str, secret: str) -> Dict[str, Any]:
             return {"status": r["status"]}
         if r["delivered"]:
             return {"status": "approved", "delivered": True}
-        member, token = wsvc.rotate_token(store, r["member_id"])
+        try:
+            member, token = wsvc.rotate_token(store, r["member_id"])
+        except wsvc.WorkspaceError as e:
+            raise FedError(e.message, e.status, e.code)
         r["delivered"] = True
         ws = wsvc._ws(store)
         team = next((t["name"] for t in ws["teams"] if t["id"] == member["team_id"]), "")
+        pub = public_url()
         return {
             "status": "approved", "token": token, "role": member["role"], "member": member["name"], "team": team,
-            "hub_name": hub_name(store), "hub_id": _fed(store)["hub_id"], "mcp_url": public_url() + "/mcp", "api_url": public_url(),
+            "hub_name": hub_name(store), "hub_id": _fed(store)["hub_id"], "mcp_url": (pub + "/mcp") if pub else "", "api_url": pub,
         }
 
 
@@ -307,8 +315,9 @@ def refresh_outbox(store) -> List[Dict[str, Any]]:
     changes = []
     for o in todo:
         try:
+            peer_url = check_peer_url(o["peer_url"])
             with _http() as c:
-                r = c.get(f"{o['peer_url']}/api/connect/requests/{o['remote_id']}/status", headers={"X-Connect-Secret": o["secret"]})
+                r = c.get(f"{peer_url}/api/connect/requests/{o['remote_id']}/status", headers={"X-Connect-Secret": o["secret"]})
             if r.status_code == 404:
                 new: Dict[str, Any] = {"status": "expired"}
             elif r.status_code != 200:
@@ -319,6 +328,23 @@ def refresh_outbox(store) -> List[Dict[str, Any]]:
             continue
         if new.get("status") == "pending":
             continue
+        safe_api_url = peer_url
+        if new.get("api_url"):
+            try:
+                safe_api_url = check_peer_url(str(new["api_url"]))
+            except FedError:
+                safe_api_url = peer_url
+        safe_mcp_url = safe_api_url + "/mcp"
+        if new.get("mcp_url"):
+            try:
+                mcp_raw = str(new["mcp_url"]).strip()
+                mcp_base = check_peer_url(mcp_raw)
+                from urllib.parse import urlparse as _urlparse
+
+                mcp_path = _urlparse(mcp_raw).path or "/mcp"
+                safe_mcp_url = mcp_base + mcp_path
+            except FedError:
+                safe_mcp_url = safe_api_url + "/mcp"
         with store._lock:
             f = _fed(store)
             rec = next((x for x in f["outbox"] if x["id"] == o["id"]), None)
@@ -330,8 +356,8 @@ def refresh_outbox(store) -> List[Dict[str, Any]]:
                 f["connections"] = [c for c in f["connections"] if c["peer_id"] != o["peer_id"]]
                 f["connections"].append({
                     "peer_id": o["peer_id"], "peer_name": o["peer_name"],
-                    "url": (new.get("api_url") or o["peer_url"]).rstrip("/") or o["peer_url"],
-                    "mcp_url": new.get("mcp_url") or o["peer_url"] + "/mcp", "token": new["token"], "role": new.get("role", "agent"),
+                    "url": safe_api_url,
+                    "mcp_url": safe_mcp_url, "token": new["token"], "role": new.get("role", "agent"),
                     "as_member": new.get("member", ""), "team": new.get("team", ""), "connected_at": int(time.time() * 1000),
                 })
         changes.append({"peer": o["peer_name"], "status": new["status"]})

@@ -110,6 +110,22 @@ export async function resolveAuth(): Promise<AuthResult> {
     const who = await whoami(stored);
     if (who) {
       sandbox = stored.startsWith('token_') || stored === 'token_human';
+      if (sandbox) {
+        try {
+          const res = await fetch('/api/dev-config', { cache: 'no-store' });
+          if (res.ok) {
+            const devCfg = (await res.json()) as RuntimeConfig;
+            adopt(devCfg);
+            config.tokens[who.tenant] = { ...(config.tokens[who.tenant] ?? {}), [who.role]: stored };
+            if (!config.tenants.includes(who.tenant)) config.tenants = [who.tenant, ...config.tenants];
+            session.tenant = who.tenant;
+            session.role = who.role;
+            return 'ok';
+          }
+        } catch {
+          /* fall back to single-token config below */
+        }
+      }
       adopt({ tokens: { [who.tenant]: { [who.role]: stored } }, tenants: [who.tenant] });
       session.tenant = who.tenant;
       session.role = who.role;

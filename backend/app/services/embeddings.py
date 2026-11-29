@@ -215,7 +215,10 @@ def provider_name() -> str:
 
 
 def dimension() -> int:
-    return DIM if provider_name() == "local" else (next((v.shape[0] for _, v in _cache.values()), DIM))
+    if provider_name() == "local":
+        return DIM
+    with _lock:
+        return next((v.shape[0] for _, v in _cache.values()), DIM)
 
 
 def node_text(n) -> str:
@@ -263,20 +266,26 @@ def vectors_for(nodes: Iterable) -> Dict[str, np.ndarray]:
     if missing:
         texts = [t for _, t, _ in missing]
         vecs: List[np.ndarray]
-        if provider_name() != "local" and time.time() - _provider_failed_at > 30:
+        degraded = False
+        prov = provider_name()
+        if prov != "local" and time.time() - _provider_failed_at > 30:
             try:
                 vecs = []
                 for i in range(0, len(texts), 64):
                     vecs += _openai.embed(texts[i : i + 64])
             except Exception:
                 _provider_failed_at = time.time()
+                degraded = True
                 vecs = [local_vector(t) for t in texts]  # degrade to the local vectors rather than fail a retrieval
         else:
+            degraded = prov != "local"
             vecs = [local_vector(t) for t in texts]
         with _lock:
             for (nid, _, d), v in zip(missing, vecs, strict=True):
                 # Never cache a fallback vector under the neural provider's digest.
-                if provider_name() == "local" or v.shape[0] != DIM or time.time() - _provider_failed_at > 30:
+                if prov == "local" or (not degraded and v.shape[0] != DIM):
+                    _cache_put(nid, (d, v))
+                elif not degraded and prov == provider_name():
                     _cache_put(nid, (d, v))
                 out[nid] = v
     return out

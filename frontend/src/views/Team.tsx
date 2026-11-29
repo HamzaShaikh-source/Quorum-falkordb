@@ -230,7 +230,7 @@ function Members({ ws }: { ws: Ws }) {
                       <span className="avatar">{[...m.name][0] ?? ''}</span>
                       <span>{m.name}</span>
                       <small className="muted">
-                        {levelName(m.role)} · {m.device}
+                        {m.device ? `${levelName(m.role)} · ${m.device}` : levelName(m.role)}
                       </small>
                     </div>
                   </th>

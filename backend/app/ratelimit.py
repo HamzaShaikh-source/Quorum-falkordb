@@ -118,3 +118,60 @@ class FailureTracker:
 from app.config import settings as _settings  # noqa: E402
 
 auth_failures = FailureTracker(int(_settings.AUTH_FAILURES_PER_MIN))
+
+
+def _is_trusted_proxy(host: str) -> bool:
+    import ipaddress
+
+    if not host or host == "unknown":
+        return False
+    trusted = [p.strip() for p in (_settings.TRUSTED_PROXIES or "").split(",") if p.strip()]
+    if not trusted:
+        return False
+    try:
+        ip = ipaddress.ip_address(host.split("%", 1)[0])
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+    except ValueError:
+        return False
+    for t in trusted:
+        try:
+            if "/" in t:
+                if ip in ipaddress.ip_network(t, strict=False):
+                    return True
+            else:
+                tip = ipaddress.ip_address(t)
+                if isinstance(tip, ipaddress.IPv6Address) and tip.ipv4_mapped is not None:
+                    tip = tip.ipv4_mapped
+                if ip == tip:
+                    return True
+        except ValueError:
+            continue
+    return False
+
+
+def client_ip(request) -> str:
+    """Resolve client IP from X-Forwarded-For / X-Real-IP only when direct peer is a configured trusted proxy."""
+    import ipaddress
+
+    direct = request.client.host if request.client else "unknown"
+    if _is_trusted_proxy(direct):
+        forwarded = request.headers.get("x-forwarded-for")
+        if forwarded:
+            ips = [p.strip() for p in forwarded.split(",") if p.strip()]
+            for candidate in reversed(ips):
+                if not _is_trusted_proxy(candidate):
+                    try:
+                        ipaddress.ip_address(candidate.split("%", 1)[0])
+                        return candidate
+                    except ValueError:
+                        continue
+        real_ip = request.headers.get("x-real-ip")
+        if real_ip:
+            candidate = real_ip.strip()
+            try:
+                ipaddress.ip_address(candidate.split("%", 1)[0])
+                return candidate
+            except ValueError:
+                pass
+    return direct

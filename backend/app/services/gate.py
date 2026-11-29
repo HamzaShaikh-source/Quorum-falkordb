@@ -51,12 +51,12 @@ class QuorumGateService:
             return GateStatus.PASSED, None, None
 
         # 1. Stale or non-healthy ancestor check
-        ancestors = store.get_ancestors(action.id, edge_types=["LEADS_TO", "SUPPORTS"])
+        ancestors = store.get_ancestors(action.id, edge_types=["LEADS_TO", "SUPPORTS", "FROM_SOURCE"])
         unhealthy_ancestors = [a for a in ancestors if a.stale or a.status != Status.HEALTHY]
         if unhealthy_ancestors:
             action.action.gate = GateStatus.BLOCKED
             reason = f"Blocked: Action has non-healthy or stale ancestor '{unhealthy_ancestors[0].id}'."
-            handoff = self._create_review_handoff(store, action, reason, tenant)
+            handoff = self._create_review_handoff(store, action, reason, tenant, request_id=request_id)
             return GateStatus.BLOCKED, reason, handoff
 
         # 2. Leaf fact inspection
@@ -65,7 +65,7 @@ class QuorumGateService:
             # Action has no causal leaf facts; block for safety
             action.action.gate = GateStatus.BLOCKED
             reason = "Blocked: Action has no causal leaf facts to verify."
-            handoff = self._create_review_handoff(store, action, reason, tenant)
+            handoff = self._create_review_handoff(store, action, reason, tenant, request_id=request_id)
             return GateStatus.BLOCKED, reason, handoff
 
         corroborating_edges_to_add = []
@@ -123,7 +123,13 @@ class QuorumGateService:
         cur: Optional[GraphNode] = fact
         while cur is not None and cur.id not in seen:
             seen.add(cur.id)
-            cur = store.nodes.get(cur.copied_from) if (store is not None and cur.copied_from) else None
+            if not cur.copied_from:
+                break
+            nxt = store.nodes.get(cur.copied_from) if store is not None else None
+            if nxt is None:
+                seen.add(cur.copied_from)
+                break
+            cur = nxt
         return seen
 
     @staticmethod

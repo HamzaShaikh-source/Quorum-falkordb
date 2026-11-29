@@ -10,7 +10,8 @@ import { MindMap } from '../components/MindMap';
 import { ScenarioControls } from '../components/Scenario';
 import { Timeline } from '../components/Timeline';
 import { GraphCanvas } from '../graph/GraphCanvas';
-import { useStore, type Tab } from '../state/store';
+import { graphBus } from '../graph/bus';
+import { useStore, visibleGraph, type Tab } from '../state/store';
 import { isTourSeen, startTour } from '../tour/tour';
 
 const PromptDiff = lazy(() => import('../components/PromptDiff').then((m) => ({ default: m.PromptDiff })));
@@ -18,15 +19,24 @@ const Ledger = lazy(() => import('../components/Ledger').then((m) => ({ default:
 const Insights = lazy(() => import('../components/Insights').then((m) => ({ default: m.Insights })));
 
 function MindTab() {
-  const nodes = useStore((s) => s.nodes);
-  const edges = useStore((s) => s.edges);
+  const g = useStore((s) => visibleGraph(s));
   const tenant = useStore((s) => s.tenant);
   const selected = useStore((s) => s.selectedId);
   const set = useStore((s) => s.set);
-  const n = Object.values(nodes);
+  const n = Object.values(g.nodes);
   return (
     <div className="mind-tab">
-      <MindMap nodes={n} edges={Object.values(edges)} tenant={tenant} selected={selected} compact onPick={(id) => set({ selectedId: id, tab: 'graph' })} />
+      <MindMap
+        nodes={n}
+        edges={Object.values(g.edges)}
+        tenant={tenant}
+        selected={selected}
+        compact
+        onPick={(id) => {
+          set({ selectedId: id, tab: 'graph' });
+          graphBus.focus.emit(id);
+        }}
+      />
     </div>
   );
 }

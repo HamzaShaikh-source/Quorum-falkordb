@@ -180,7 +180,9 @@ export function DevConsole() {
   const role = useStore((s) => s.role);
   const [entries, setEntries] = useState<DevLogEntry[]>([]);
   const [height, setHeight] = useState(readDevHeight);
+  const dragCleanup = useRef<(() => void) | null>(null);
   useEffect(() => subscribeDevLog(setEntries), []);
+  useEffect(() => () => dragCleanup.current?.(), []);
   useEffect(() => {
     document.documentElement.style.setProperty('--dock-h', open && !demo ? `${height}px` : '0px');
     return () => document.documentElement.style.setProperty('--dock-h', '0px');
@@ -189,15 +191,20 @@ export function DevConsole() {
 
   const startDrag = (e: React.PointerEvent) => {
     e.preventDefault();
+    dragCleanup.current?.();
     const startY = e.clientY;
     const startH = height;
     const move = (ev: PointerEvent) => {
       const h = Math.round(Math.min(window.innerHeight * 0.5, Math.max(DEV_MIN, startH + (startY - ev.clientY))));
       setHeight(h);
     };
-    const up = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
+      dragCleanup.current = null;
+    };
+    const up = () => {
+      cleanup();
       setHeight((h) => {
         try {
           localStorage.setItem(DEV_KEY, String(h));
@@ -207,6 +214,7 @@ export function DevConsole() {
         return h;
       });
     };
+    dragCleanup.current = cleanup;
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
   };

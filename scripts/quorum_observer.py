@@ -97,7 +97,12 @@ def main() -> int:
         start = 0 if a.from_start or not state.exists() else int(state.read_text() or 0)
         text, end = new_text(path, start, os.getenv("QUORUM_OBSERVE_TOOL_RESULTS") == "1")
         if text.strip():
-            out = post(os.getenv("QUORUM_URL", "http://localhost:8000"), token, text, "claude-code", a.dry_run)
+            hub = os.getenv("QUORUM_URL", "http://localhost:8000")
+            out = {}
+            for pos in range(0, len(text), 60000):
+                chunk = text[pos : pos + 60000]
+                if chunk.strip():
+                    out = post(hub, token, chunk, "claude-code", a.dry_run)
             if a.dry_run or os.getenv("QUORUM_OBSERVER_VERBOSE"):
                 print(json.dumps({k: out.get(k) for k in ("candidates", "stored", "facts", "duplicates", "conflicts")}, indent=2), file=sys.stderr if not a.dry_run else sys.stdout)
         if not a.dry_run:

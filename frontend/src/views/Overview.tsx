@@ -1,5 +1,5 @@
 import { PageTag } from '../components/PageTag';
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { API_MODE } from '../api/client';
 import { Bars, Donut, EmptyGraphArt, Legend, StackBar, type Slice } from '../components/charts';
@@ -62,7 +62,12 @@ export function Overview() {
   // calls per hour over the last 24 hours (live: from the call log; sample build: the simulated feed)
   const stamps = live ? (act.data ?? []).map((c) => c.ts) : simulated.map((a) => a.ts);
   const refused = live ? (act.data ?? []).filter((c) => !c.ok).length : 0;
-  const now = useMemo(() => Date.now(), [stamps.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    setNow(Date.now());
+    const id = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, [stamps.length]);
   const buckets = useMemo(() => {
     const v = new Array<number>(24).fill(0);
     for (const t of stamps) {

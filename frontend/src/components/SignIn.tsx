@@ -45,15 +45,17 @@ export function SignIn({ onSignedIn, expired = false, devHub = false }: { onSign
           {expired ? 'It may have expired or been revoked. Ask whoever runs this hub for a new one, or rotate it on the Team page.' : 'This hub runs with production rules, so there are no built-in demo tokens. Use a human token to manage teams and review handoffs.'}
         </p>
 
-        {/* Prominent Primary Evaluator Quick-Access Button */}
-        <button
-          type="button"
-          className="btn primary evaluator-access-btn"
-          disabled={busy}
-          onClick={() => void loginWithToken('token_human')}
-        >
-          ⚡ Enter Demo Sandbox (1-Click Evaluator Access)
-        </button>
+        {/* Prominent Primary Evaluator Quick-Access Button (dev sandbox only) */}
+        {devHub && (
+          <button
+            type="button"
+            className="btn primary evaluator-access-btn"
+            disabled={busy}
+            onClick={() => void loginWithToken('token_human')}
+          >
+            ⚡ Enter Demo Sandbox (1-Click Evaluator Access)
+          </button>
+        )}
 
         <label className="field" htmlFor={inputId}>
           <span>Token</span>
@@ -72,48 +74,50 @@ export function SignIn({ onSignedIn, expired = false, devHub = false }: { onSign
           />
         </label>
 
-        {/* 1-Click Role Presets */}
-        <div className="evaluator-presets" role="group" aria-label="1-Click Role Presets">
-          <span className="preset-heading">1-Click Role Presets:</span>
-          <div className="preset-buttons">
-            <button
-              type="button"
-              className="btn secondary small preset-btn"
-              disabled={busy}
-              onClick={() => {
-                setToken('token_human');
-                void loginWithToken('token_human');
-              }}
-              title="Authenticate as Admin"
-            >
-              👑 Admin (token_human)
-            </button>
-            <button
-              type="button"
-              className="btn secondary small preset-btn"
-              disabled={busy}
-              onClick={() => {
-                setToken('token_acme_auditor');
-                void loginWithToken('token_acme_auditor');
-              }}
-              title="Authenticate as Auditor"
-            >
-              🛡️ Auditor (token_acme_auditor)
-            </button>
-            <button
-              type="button"
-              className="btn secondary small preset-btn"
-              disabled={busy}
-              onClick={() => {
-                setToken('token_acme_agent');
-                void loginWithToken('token_acme_agent');
-              }}
-              title="Authenticate as Worker Agent"
-            >
-              🤖 Worker Agent (token_acme_agent)
-            </button>
+        {/* 1-Click Role Presets (dev sandbox only) */}
+        {devHub && (
+          <div className="evaluator-presets" role="group" aria-label="1-Click Role Presets">
+            <span className="preset-heading">1-Click Role Presets:</span>
+            <div className="preset-buttons">
+              <button
+                type="button"
+                className="btn secondary small preset-btn"
+                disabled={busy}
+                onClick={() => {
+                  setToken('token_human');
+                  void loginWithToken('token_human');
+                }}
+                title="Authenticate as Admin"
+              >
+                👑 Admin (token_human)
+              </button>
+              <button
+                type="button"
+                className="btn secondary small preset-btn"
+                disabled={busy}
+                onClick={() => {
+                  setToken('token_acme_auditor');
+                  void loginWithToken('token_acme_auditor');
+                }}
+                title="Authenticate as Auditor"
+              >
+                🛡️ Auditor (token_acme_auditor)
+              </button>
+              <button
+                type="button"
+                className="btn secondary small preset-btn"
+                disabled={busy}
+                onClick={() => {
+                  setToken('token_acme_agent');
+                  void loginWithToken('token_acme_agent');
+                }}
+                title="Authenticate as Worker Agent"
+              >
+                🤖 Worker Agent (token_acme_agent)
+              </button>
+            </div>
           </div>
-        </div>
+        )}
 
         {error && (
           <p id={errId} className="bad-text" role="alert">

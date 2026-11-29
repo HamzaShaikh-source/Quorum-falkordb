@@ -310,7 +310,7 @@ export type CypherLogEntry = z.infer<typeof CypherLog>[number];
 export const BenchResults = z
   .object({
     generated_at: Ms,
-    params: z.record(z.union([z.string(), z.number()])),
+    params: z.record(z.union([z.string(), z.number(), z.null()])),
     concurrency: z
       .object({ agents: z.number(), ops_per_s: z.number(), p50_ms: z.number(), p95_ms: z.number(), p99_ms: z.number() })
       .passthrough(),
@@ -419,6 +419,7 @@ const ev = <T extends string, D extends z.ZodTypeAny>(type: T, data: D) =>
 
 export const SseEvent = z.discriminatedUnion('type', [
   ev('node_added', z.object({ node: GraphNode }).passthrough()),
+  ev('node_updated', z.object({ node: GraphNode }).passthrough()),
   ev('edge_added', z.object({ edge: GraphEdge }).passthrough()),
   ev(
     'status_changed',
@@ -440,6 +441,8 @@ export const SseEvent = z.discriminatedUnion('type', [
   ),
   ev('gate_blocked', z.object({ action_id: z.string(), handoff_id: z.string(), reason: z.string() }).passthrough()),
   ev('action_executed', z.object({ action_id: z.string(), confirmed: z.boolean() }).passthrough()),
+  ev('correction_notice_created', z.object({ action_id: z.string(), notice: CorrectionNotice }).passthrough()),
+  ev('correction_approved', z.object({ action_id: z.string(), status: z.string(), notice: CorrectionNotice.optional() }).passthrough()),
   ev(
     'compensation_updated',
     z.object({ action_id: z.string(), status: CompStatus, attempts: z.number() }).passthrough(),

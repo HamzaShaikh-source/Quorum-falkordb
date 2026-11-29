@@ -45,7 +45,7 @@ def get_cypher_log(
 ):
     """The Cypher this tenant's writes actually ran against FalkorDB, newest first. Nothing is made up."""
     store = get_graph_store(auth.tenant)
-    with store._lock:
+    with store._query_log_lock:
         entries = list(store.query_log)
     if auth.member_id:
         # Statements can describe other teams' writes; parameter-free Cypher is still sensitive.

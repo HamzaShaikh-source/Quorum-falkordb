@@ -80,7 +80,10 @@ class OutboxSagaWorker:
         self.reconcile_executions(store, tenant)
         processed = []
 
-        for node in list(store.nodes.values()):
+        with store._lock:
+            candidates = list(store.nodes.values())
+
+        for node in candidates:
             if node.kind != NodeKind.ACTION or not node.action or not node.action.compensation:
                 continue
 
@@ -176,13 +179,17 @@ class OutboxSagaWorker:
         Provider idempotency is required: an external success followed by a process
         crash then returns the original result. Legacy unkeyed records need human review.
         """
-        for node in list(store.nodes.values()):
+        with store._lock:
+            nodes = list(store.nodes.values())
+        for node in nodes:
             with store._lock:
                 action = node.action
                 now = int(time.time() * 1000)
                 if not action or not action.executed or action.confirmed or action.compensation:
                     continue
                 if node.status != Status.HEALTHY or node.stale or action.gate.value != "PASSED":
+                    continue
+                if action.delivery_error in ("TOMBSTONED",):
                     continue
                 if not action.external_key or action.execution_attempts == 0:
                     if action.delivery_error != "LEGACY_REQUIRES_REVIEW":
@@ -194,7 +201,7 @@ class OutboxSagaWorker:
                         store.commit()
                         event_bus.publish(tenant, "handoff_updated", {"handoff": handoff.model_dump()})
                     continue
-                if any(n.status != Status.HEALTHY or n.stale for n in store.get_ancestors(node.id)):
+                if any(n.status != Status.HEALTHY or n.stale for n in store.get_ancestors(node.id, edge_types=["LEADS_TO", "SUPPORTS", "FROM_SOURCE"])):
                     continue
                 if action.execution_lease_until and action.execution_lease_until > now:
                     continue
@@ -208,7 +215,9 @@ class OutboxSagaWorker:
                         store.commit()
                         event_bus.publish(tenant, "handoff_updated", {"handoff": handoff.model_dump()})
                     continue
+                claim_owner = f"{self.owner}:{uuid.uuid4().hex}"
                 action.execution_attempts += 1
+                action.execution_lease_owner = claim_owner
                 action.execution_lease_until = now + self.lease_ms
                 store.commit()
             try:
@@ -216,6 +225,9 @@ class OutboxSagaWorker:
             except Exception as exc:
                 response = {"status": 502, "error": type(exc).__name__}
             with store._lock:
+                if action.execution_lease_owner != claim_owner:
+                    continue
+                action.execution_lease_owner = None
                 if response.get("status") == 200:
                     action.confirmed = True
                     action.delivery_error = None
@@ -225,6 +237,9 @@ class OutboxSagaWorker:
                         "action_executed",
                         {"action_id": node.id, "confirmed": True},
                     )
+                elif response.get("status") == 409:
+                    action.delivery_error = "TOMBSTONED"
+                    action.execution_lease_until = None
                 elif not action.confirmed:
                     action.delivery_error = str(response.get("error") or response.get("status"))
                 store.commit()

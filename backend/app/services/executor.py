@@ -38,7 +38,15 @@ class ActionExecutorService:
                 action.action.execution_attempts = 1
                 action.action.execution_lease_until = action.action.executed_at + 30000
                 # No external call until execution intent and stable key are durable.
-                store.commit(request_id)
+                try:
+                    store.commit(request_id)
+                except BaseException:
+                    action.action.executed = False
+                    action.action.confirmed = False
+                    action.action.executed_at = None
+                    action.action.execution_attempts = 0
+                    action.action.execution_lease_until = None
+                    raise
         if not guard_passed:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -60,6 +68,7 @@ class ActionExecutorService:
         except Exception as exc:
             with store._lock:
                 action.action.delivery_error = type(exc).__name__
+                action.action.execution_lease_until = None
                 store.commit(request_id)
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
@@ -83,6 +92,7 @@ class ActionExecutorService:
             elif resp.get("status") == 409:
                 # Action was tombstoned!
                 action.action.confirmed = False
+                action.action.delivery_error = "TOMBSTONED"
                 action.action.execution_lease_until = None
                 store.commit(request_id)
                 event_bus.publish(
