@@ -4,6 +4,7 @@ import { SEEN_ACTIVITY } from '../components/GettingStarted';
 import { useQuery } from '@tanstack/react-query';
 import { API_MODE } from '../api/client';
 import { Icon } from '../components/Icon';
+import { ErrorState, friendlyError } from '../components/ui';
 import { fmt } from '../context/tokens';
 import { useStore } from '../state/store';
 import { sentenceFor } from '../workspace/audit';
@@ -114,7 +115,11 @@ export function Activity() {
           {live && (
             <button
               className="btn quiet"
-              onClick={() => void downloadAuditCsv().then((ok) => pushToast(ok ? 'Saved quorum-audit.csv' : 'Could not export the log', ok ? 'good' : 'warn'))}
+              onClick={() =>
+                void downloadAuditCsv()
+                  .then((ok) => pushToast(ok ? 'Saved quorum-audit.csv' : 'Could not export the log', ok ? 'good' : 'warn'))
+                  .catch((e) => pushToast(friendlyError(e), 'bad'))
+              }
             >
               <Icon name="doc" size={14} /> Export CSV
             </button>
@@ -142,7 +147,7 @@ export function Activity() {
         </div>
 
         {live && q.isLoading && <p className="muted cn-empty">Loading the log…</p>}
-        {live && q.isError && <p className="cn-empty bad-text">Could not load the log from the backend.</p>}
+        {live && q.isError && <ErrorState error={q.error} onRetry={() => void q.refetch()} />}
         {groups.length ? (
           groups.map((g) => (
             <div key={g.key} className="au-day">

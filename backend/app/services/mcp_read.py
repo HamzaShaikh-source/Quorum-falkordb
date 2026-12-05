@@ -43,8 +43,17 @@ def retrieve_context(
     store = get_graph_store(auth["tenant"])
     viewer = _viewer(auth, store)
 
+    if not isinstance(query, str):
+        return {"error": "query must be a string.", "success": False}
+    query = query[:2000]
+    try:
+        k_val = max(1, min(50, int(k if k is not None else 5)))
+        budget_val = max(60, min(8000, int(budget_tokens if budget_tokens is not None else 400)))
+    except (ValueError, TypeError):
+        return {"error": "k and budget_tokens must be integers.", "success": False}
+
     if format == "compact":
-        p = cp.pack(store, query, budget=max(60, int(budget_tokens or 400)), viewer=viewer)
+        p = cp.pack(store, query, budget=budget_val, viewer=viewer)
         _remember_delivery(store, auth, p["ids"], query)
         out = {
             "epoch": store.epoch,
@@ -84,7 +93,6 @@ def retrieve_context(
         for f, score in ranked
         if score > 0
     ]
-    k_val = max(1, int(k or 5)) if not isinstance(k, int) else max(1, k)
     out = {"epoch": store.epoch, "count": len(matched), "outcome": "ANSWERED" if matched else "NOT_IN_MEMORY", "context": matched[:k_val]}
     _remember_delivery(store, auth, [m["id"] for m in out["context"]], query)
     out["tokens"] = estimate_tokens(json.dumps(out))

@@ -1,5 +1,5 @@
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 from app.auth import get_auth_context, AuthContext, require_role
 from app.models.graph import GraphResponse, NodeDetailResponse, StatusHistoryEntry
@@ -28,11 +28,12 @@ def get_graph(as_of: Optional[int] = None, auth: AuthContext = Depends(get_auth_
         nodes = [n for n in nodes if viewer.can_see(n)]
         node_ids = {n.id for n in nodes}
         edges = [e for e in store.edges if e.source in node_ids and e.target in node_ids]
+        epoch = store.epoch
 
     return GraphResponse(
         contract_version=settings.CONTRACT_VERSION,
         tenant=auth.tenant,
-        epoch=store.epoch,
+        epoch=epoch,
         # Must match the SSE stream's numbering, or a client that opens the stream from this seq replays or misses events.
         seq=event_bus.get_tenant_buffer(auth.tenant).current_seq,
         as_of=as_of,
@@ -72,7 +73,7 @@ def get_node(node_id: str, auth: AuthContext = Depends(get_auth_context)):
     curr_id = node_id
     visited_ids = {curr_id}
     while True:
-        parent_edge = next((e for e in edges if e.target == curr_id and (e.type.value in ["LEADS_TO", "FROM_SOURCE"] if hasattr(e.type, 'value') else str(e.type) in ["LEADS_TO", "FROM_SOURCE"])), None)
+        parent_edge = next((e for e in edges if e.target == curr_id and (e.type.value in ["LEADS_TO", "SUPPORTS", "FROM_SOURCE"] if hasattr(e.type, 'value') else str(e.type) in ["LEADS_TO", "SUPPORTS", "FROM_SOURCE"])), None)
         if not parent_edge or parent_edge.source in visited_ids:
             break
         parent_node = all_nodes.get(parent_edge.source)
@@ -103,7 +104,7 @@ def get_node(node_id: str, auth: AuthContext = Depends(get_auth_context)):
     elif target.status == Status.SUPERSEDED:
         status_history.append(
             StatusHistoryEntry(
-                ts=base_ts,
+                ts=target.valid_to or base_ts,
                 status=Status.SUPERSEDED,
                 reason="Superseded by verified newer policy",
             )
@@ -133,12 +134,17 @@ class GraphRestoreResponse(BaseModel):
 @router.post("/graph/restore", response_model=GraphRestoreResponse)
 def restore_graph(
     payload: GraphRestoreRequest,
+    request: Request,
     auth: AuthContext = Depends(require_role(["auditor", "human"])),
 ):
     from app.services.auditor import auditor_service
-    target_id = payload.root_id or payload.node_id
+    target_id = (payload.root_id or payload.node_id or "").strip()
     if not target_id:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Either root_id or node_id must be provided.")
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"error": {"code": ErrorCode.VALIDATION.value, "message": "Either root_id or node_id must be provided."}},
+        )
+    req_id = getattr(request.state, "request_id", None)
     store = get_graph_store(tenant=auth.tenant)
     with store._lock:
         target = store.nodes.get(target_id)
@@ -148,8 +154,13 @@ def restore_graph(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail={"error": {"code": ErrorCode.NOT_FOUND.value, "message": f"Node '{target_id}' not found."}},
             )
-        restored = auditor_service.restore(store, target_id, tenant=auth.tenant)
-        store.commit()
+        restored = auditor_service.restore(store, target_id, tenant=auth.tenant, request_id=req_id)
+        if not restored and target.status != Status.QUARANTINED:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"error": {"code": ErrorCode.CONFLICT.value, "message": f"Node '{target_id}' is {target.status.value}, not QUARANTINED."}},
+            )
+        store.commit(req_id)
         visible_restored = [nid for nid in restored if nid in store.nodes and viewer.can_see(store.nodes[nid])]
         return GraphRestoreResponse(
             success=True,

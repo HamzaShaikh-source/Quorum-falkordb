@@ -42,7 +42,7 @@ def fingerprint(s: str) -> str:
 
 
 def _content_words(s: str) -> List[str]:
-    return [w for w in re.findall(r"[a-z][a-z0-9]{2,}", s.lower()) if w not in _STOP]
+    return [w for w in re.findall(r"[^\W_][\w]{2,}", s.lower(), flags=re.UNICODE) if w not in _STOP and not w.isdigit()]
 
 
 def candidates(text: str, max_facts: int = 12) -> List[Dict[str, Any]]:

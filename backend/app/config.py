@@ -116,12 +116,39 @@ if "QUORUM_FALKORDB_URL" not in os.environ and os.getenv("FALKORDB_HOST"):
 if settings.TOKENS_JSON.strip():
     import json as _json
 
-    _configured = _json.loads(settings.TOKENS_JSON)
+    try:
+        _configured = _json.loads(settings.TOKENS_JSON)
+    except Exception as _exc:
+        raise RuntimeError(
+            f"Invalid QUORUM_TOKENS_JSON: must be a valid JSON object mapping token -> {{tenant, role, agent_id}}: {_exc}"
+        ) from _exc
+    if not isinstance(_configured, dict):
+        raise RuntimeError("Invalid QUORUM_TOKENS_JSON: top-level JSON value must be an object mapping token strings to role objects.")
+    for _tok, _info in _configured.items():
+        if not isinstance(_tok, str) or not _tok.strip() or not isinstance(_info, dict):
+            raise RuntimeError(f"Invalid QUORUM_TOKENS_JSON entry for token {_tok!r}: expected an object with 'tenant' and 'role'.")
+        if not isinstance(_info.get("tenant"), str) or not _info["tenant"].strip():
+            raise RuntimeError(f"Invalid QUORUM_TOKENS_JSON entry for token {_tok!r}: missing non-empty 'tenant'.")
+        if _info.get("role") not in ("agent", "auditor", "human"):
+            raise RuntimeError(f"Invalid QUORUM_TOKENS_JSON entry for token {_tok!r}: 'role' must be 'agent', 'auditor', or 'human'.")
     # In production the built-in demo tokens are not accepted: only tokens you configured are.
     settings.DEMO_TOKENS = _configured if settings.ENV == "production" else {**settings.DEMO_TOKENS, **_configured}
 elif settings.ENV == "production":
     settings.DEMO_TOKENS = {}
     logger.warning("QUORUM_ENV=production and no QUORUM_TOKENS_JSON: every API call will be refused until tokens are configured.")
+
+if settings.PERSISTENCE == "memory":
+    logger.warning("QUORUM_PERSISTENCE=memory: graph state is kept in process memory and lost on restart.")
+if settings.ENV == "production" and settings.dynamic_tokens_allowed():
+    logger.warning("QUORUM_ALLOW_DYNAMIC_TOKENS is enabled in production. Disable it unless intentionally testing.")
+
+try:
+    from urllib.parse import urlparse as _urlparse
+
+    _parsed_db = _urlparse(settings.FALKORDB_URL)
+    _ = _parsed_db.port
+except ValueError as _exc:
+    raise RuntimeError(f"Invalid QUORUM_FALKORDB_URL {settings.FALKORDB_URL!r}: {_exc}") from _exc
 
 # Values that appear in example files. Copied over unchanged they would be real, publicly known credentials, so refuse them.
 _PLACEHOLDERS = ("token_secret_here", "qtk_replace_me", "change-me", "replace_me", "your-token-here", "<token>")

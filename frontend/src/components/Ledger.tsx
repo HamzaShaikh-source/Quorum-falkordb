@@ -9,7 +9,7 @@ import { getActions, getHandoffs, reviewHandoff } from '../state/endpoints';
 import { queryClient } from '../state/queries';
 import { useStore } from '../state/store';
 import { DamageControlModal } from './DamageControlModal';
-import { Chip, Empty, ErrorState, Skeleton } from './ui';
+import { Chip, Empty, ErrorState, friendlyError, Skeleton } from './ui';
 
 function useNow(ms = 500) {
   const [now, setNow] = useState(() => Date.now());
@@ -61,7 +61,7 @@ function HandoffCard({ h, onOpenNotice }: { h: Handoff; onOpenNotice?: (n: Corre
       void queryClient.invalidateQueries({ queryKey: ['handoffs'] });
     },
     onError: (e) => {
-      pushToast(e instanceof ApiError && e.code === 'FORBIDDEN_ROLE' ? copy.toasts.reviewForbidden : copy.errors.generic(e instanceof ApiError ? e.code : 'ERROR', 'Could not record the decision.'));
+      pushToast(e instanceof ApiError && e.code === 'FORBIDDEN_ROLE' ? copy.toasts.reviewForbidden : friendlyError(e), 'bad');
     },
   });
   const needsHuman = h.kind !== 'TASK' && h.status !== 'COMPLETED';

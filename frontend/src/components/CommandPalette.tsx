@@ -11,6 +11,7 @@ import { viewKey, visibleViews } from '../state/views';
 import { goToTime } from '../state/timetravel';
 import { restoreFocus } from './focus';
 import { Icon } from './Icon';
+import { friendlyError } from './ui';
 
 interface Item {
   id: string;
@@ -89,7 +90,7 @@ function PaletteBody() {
               label: copy.scenario.steps[step] ?? step,
               hint: copy.scenario.hints[step],
               icon: step === 'reset' ? 'refresh' : step === 'restore' ? 'rollback' : 'play',
-              run: () => void runStep(step).catch(() => st().pushToast(copy.errors.generic('ERROR', 'That step could not run.'))),
+              run: () => void runStep(step).catch((e) => st().pushToast(friendlyError(e), 'bad')),
             })),
             {
               id: 's-auto',

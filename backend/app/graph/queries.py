@@ -2,10 +2,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Dual-licensed under GNU AGPLv3 and Commercial License (see COMMERCIAL_LICENSE.md).
 
+import logging
 import time
 import threading
 from collections import deque
 from typing import Dict, List, Optional, Any, Sequence
+
+logger = logging.getLogger("quorum.graph")
 from pydantic import BaseModel
 from fastapi import HTTPException
 from app.models.common import Status, NodeKind, EdgeType, Tier, Reversibility, GateStatus, CompensationStatus
@@ -105,6 +108,7 @@ class GraphStore:
             # already mutually exclusive with any group-commit leader.
             return self.persister.sync(request_id)
         cv = self._commit_cv
+        deadline = time.monotonic() + 60.0
         with cv:
             self._req_gen += 1
             mine = self._req_gen
@@ -113,7 +117,10 @@ class GraphStore:
                     return 0  # a sync that began after this write was made has completed, and it included the write
                 if not self._running:
                     break
-                cv.wait(timeout=60)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(f"Timed out waiting for in-flight FalkorDB commit on tenant {self.tenant}.")
+                cv.wait(timeout=remaining)
             self._running = True
         try:
             n = self.persister.sync(request_id)
@@ -260,7 +267,8 @@ class GraphStore:
             seen.pop(root_id, None)
             _count("falkordb")
             return seen
-        except Exception:
+        except Exception as exc:
+            logger.warning("FalkorDB closure fallback to process memory for tenant %s (%s): %s", self.tenant, direction, exc)
             _count("process")
             return None
 
@@ -434,8 +442,8 @@ class GraphStore:
                         {"rows": [{"id": a["id"], "depth": a["depth"]} for a in affected]},
                         request_id,
                     )
-                except Exception:
-                    pass  # the checkpoint written by commit() carries the same state
+                except Exception as exc:
+                    logger.warning("cascade_flip Cypher write failed for tenant %s: %s", self.tenant, exc)  # checkpoint in commit() still carries the state
 
             self.bump_epoch(request_id)
             self.log_query("cascade_quarantine", "MATCH (a:QNode)-[:LEADS_TO|SUPPORTS|FROM_SOURCE]->(b:QNode) WHERE a.id IN $frontier RETURN DISTINCT b.id", (time.time() - start) * 1000, len(affected), request_id)
@@ -592,6 +600,7 @@ class GraphStore:
 # Global store instance per tenant
 _stores: Dict[str, GraphStore] = {}
 _stores_lock = threading.Lock()
+_tenant_init_locks: Dict[str, threading.Lock] = {}
 _missing_tenants: Dict[str, float] = {}
 _missing_lock = threading.Lock()
 
@@ -601,6 +610,12 @@ def get_graph_store(tenant: str = "acme") -> GraphStore:
         store = _stores.get(tenant)
         if store is not None:
             return store
+        init_lock = _tenant_init_locks.setdefault(tenant, threading.Lock())
+    with init_lock:
+        with _stores_lock:
+            store = _stores.get(tenant)
+            if store is not None:
+                return store
         store = GraphStore(tenant)
         if settings.PERSISTENCE == "falkordb":
             from app import db
@@ -610,7 +625,11 @@ def get_graph_store(tenant: str = "acme") -> GraphStore:
             store.persister = Persister(store)
             if not store.persister.load():
                 store.persister.sync()
-        _stores[tenant] = store
+        with _stores_lock:
+            existing = _stores.get(tenant)
+            if existing is not None:
+                return existing
+            _stores[tenant] = store
         with _missing_lock:
             _missing_tenants.pop(tenant, None)
         return store
@@ -623,7 +642,6 @@ def tenant_exists(tenant: str) -> bool:
             return True
     if settings.PERSISTENCE != "falkordb":
         return False
-    import time
     now = time.monotonic()
     with _missing_lock:
         last = _missing_tenants.get(tenant)
@@ -632,7 +650,13 @@ def tenant_exists(tenant: str) -> bool:
     from app import db
 
     db.require_db()
-    exists = f"quorum:{tenant}" in db.get_client().list_graphs()
+    try:
+        exists = f"quorum:{tenant}" in db.get_client().list_graphs()
+    except Exception as exc:
+        if exc.__class__.__module__.split(".")[0] in ("redis", "falkordb"):
+            db.reset_client()
+            raise db.FalkorUnavailable(f"{type(exc).__name__}: {exc}"[:300]) from exc
+        raise
     with _missing_lock:
         if not exists:
             _missing_tenants[tenant] = now

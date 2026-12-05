@@ -25,7 +25,7 @@ function errorMessage(e: unknown): { endpoint: string; message: string } {
     if (e.code === 'FORBIDDEN_TENANT') return { endpoint: e.endpoint, message: copy.errors.forbiddenTenant };
     return { endpoint: e.endpoint, message: copy.errors.generic(e.code, e.message) };
   }
-  return { endpoint: 'startup', message: copy.errors.unreachable };
+  return { endpoint: 'startup', message: e instanceof Error && e.message ? e.message : copy.errors.unexpected };
 }
 
 function runEffects(effects: Effect[]) {
@@ -141,7 +141,10 @@ async function resync() {
   try {
     await loadGraph(gen);
     if (gen !== generation) return;
-    const h = await getHandoffs().catch(() => []);
+    const h = await getHandoffs().catch((err) => {
+      st.pushToast(`Could not refresh handoffs: ${err instanceof Error ? err.message : 'request failed'}`, 'warn');
+      return [];
+    });
     if (gen !== generation) return;
     useStore.setState({ handoffs: Object.fromEntries(h.map((x) => [x.id, x])) });
     const currentNodes = useStore.getState().nodes;
@@ -175,7 +178,10 @@ export async function startSession(): Promise<void> {
     if (vs === 'major') return;
     await loadGraph(gen);
     if (gen !== generation) return;
-    const h = await getHandoffs().catch(() => []);
+    const h = await getHandoffs().catch((err) => {
+      useStore.getState().pushToast(`Could not load handoffs: ${err instanceof Error ? err.message : 'request failed'}`, 'warn');
+      return [];
+    });
     if (gen !== generation) return;
     useStore.setState({ handoffs: Object.fromEntries(h.map((x) => [x.id, x])) });
     if (gen !== generation) return;
@@ -212,9 +218,20 @@ export function stopSession(bumpGen = true) {
 }
 
 export async function switchTenant(tenant: string) {
-  session.tenant = tenant;
-  useStore.getState().set({ tenant });
+  const clean = tenant.trim();
+  if (!clean) {
+    useStore.getState().pushToast('Tenant name cannot be empty.', 'bad');
+    return;
+  }
+  const prevTenant = session.tenant;
+  const prevStoreTenant = useStore.getState().tenant;
+  session.tenant = clean;
+  useStore.getState().set({ tenant: clean });
   await startSession();
+  if (useStore.getState().loadError) {
+    session.tenant = prevTenant;
+    useStore.getState().set({ tenant: prevStoreTenant });
+  }
 }
 
 export function setRole(role: 'human' | 'auditor' | 'agent') {

@@ -39,11 +39,33 @@ export function errorText(e: unknown): { endpoint: string; message: string } {
         return { endpoint, message: copy.errors.forbiddenTenant };
       case 'FORBIDDEN_ROLE':
         return { endpoint, message: copy.errors.forbiddenRole };
+      case 'TIMEOUT':
+        return { endpoint, message: `Request timed out (${endpoint}).` };
+      case 'RATE_LIMITED':
+        return { endpoint, message: e.message || 'Too many requests; wait a moment and try again.' };
+      case 'PAYLOAD_TOO_LARGE':
+        return { endpoint, message: e.message || 'Request payload is too large.' };
+      case 'LOCKED_OUT':
+        return { endpoint, message: e.message || 'Account or token is temporarily locked.' };
+      case 'UPSTREAM':
+        return { endpoint, message: e.message || 'Connected service returned an error.' };
+      case 'FALKOR_UNAVAILABLE':
+        return { endpoint, message: e.message || 'FalkorDB is temporarily unavailable.' };
       default:
         return { endpoint, message: copy.errors.generic(e.code, e.message) };
     }
   }
-  return { endpoint: 'request', message: copy.errors.unreachable };
+  if (e instanceof Error) {
+    return { endpoint: 'request', message: e.message || e.name || copy.errors.unexpected };
+  }
+  if (typeof e === 'string' && e.trim()) {
+    return { endpoint: 'request', message: e };
+  }
+  return { endpoint: 'request', message: copy.errors.unexpected };
+}
+
+export function friendlyError(e: unknown): string {
+  return errorText(e).message;
 }
 
 export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () => void }) {

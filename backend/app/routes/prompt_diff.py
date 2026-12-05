@@ -19,39 +19,44 @@ def get_prompt_diff(
 ):
     store = get_graph_store(auth.tenant)
     viewer = viewer_for(store, auth.member_id)
+    agent_filter = (agent or "").strip()
     with store._lock:
-        quarantined = [n for n in store.nodes.values() if viewer.can_see(n) and n.status == Status.QUARANTINED and n.kind in [NodeKind.FACT, NodeKind.CONCLUSION]]
-        healthy = [n for n in store.nodes.values() if viewer.can_see(n) and n.status == Status.HEALTHY and n.kind in [NodeKind.FACT, NodeKind.CONCLUSION]]
+        epoch_after = store.epoch
+        visible = [
+            n for n in store.nodes.values()
+            if viewer.can_see(n)
+            and n.kind in [NodeKind.FACT, NodeKind.CONCLUSION]
+            and (
+                not agent_filter
+                or (n.asserted_by and n.asserted_by.id == agent_filter)
+                or n.origin == agent_filter
+            )
+        ]
+        quarantined = [n for n in visible if n.status == Status.QUARANTINED]
+        healthy = [n for n in visible if n.status == Status.HEALTHY]
 
+    after_nodes = [
+        PromptDiffNode(node_id=n.id, text=n.text or n.label, status=n.status)
+        for n in healthy
+    ]
     if quarantined:
         removed_ids = [n.id for n in quarantined]
-        after_nodes = [
-            PromptDiffNode(node_id=n.id, text=n.text or n.label, status=n.status)
-            for n in healthy
-        ]
         before_nodes = after_nodes + [
             PromptDiffNode(node_id=n.id, text=n.text or n.label, status=Status.HEALTHY)
             for n in quarantined
         ]
         return PromptDiffResponse(
-            epoch_before=max(1, store.epoch - 1),
-            epoch_after=store.epoch,
+            epoch_before=max(1, epoch_after - 1),
+            epoch_after=epoch_after,
             before=before_nodes,
             after=after_nodes,
             removed_ids=removed_ids,
         )
 
-    # Clean / baseline default diff
     return PromptDiffResponse(
-        epoch_before=13,
-        epoch_after=14,
-        before=[
-            PromptDiffNode(node_id="fact_30d", text="Refund window is 30 days.", status=Status.HEALTHY),
-            PromptDiffNode(node_id="fact_90d", text="Refund window is 90 days.", status=Status.HEALTHY),
-            PromptDiffNode(node_id="conc_eligible_1042", text="Order 1042 eligible for refund (45d).", status=Status.HEALTHY),
-        ],
-        after=[
-            PromptDiffNode(node_id="fact_30d", text="Refund window is 30 days.", status=Status.HEALTHY),
-        ],
-        removed_ids=["fact_90d", "conc_eligible_1042"],
+        epoch_before=epoch_after,
+        epoch_after=epoch_after,
+        before=after_nodes,
+        after=after_nodes,
+        removed_ids=[],
     )

@@ -4,6 +4,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { API_MODE, onUnauthorized, resolveAuth, signedInWithToken, type AuthResult } from './api/client';
 import { onBlocked, type Blocked } from './api/blocked';
 import { fetchHealth, type HealthResult } from './api/health';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { BlockScreen } from './components/BlockScreen';
 import { SignIn } from './components/SignIn';
 import { Header } from './components/Header';
@@ -192,20 +193,22 @@ function Shell() {
           <VersionBlock />
         ) : (
           <Stage className="stage">
-            <Suspense fallback={<ViewFallback />}>
-              <div className="view" hidden={view !== 'console'}>
-                <Console visible={view === 'console'} />
-              </div>
-              {view === 'overview' && <Overview />}
-              {view === 'memory' && <Memory />}
-              {view === 'brain' && <Brain />}
-              {view === 'tenants' && <Tenants />}
-              {view === 'benchmark' && <Benchmark />}
-              {view === 'context' && <Context />}
-              {view === 'connect' && <Connect />}
-              {view === 'team' && <Team />}
-              {view === 'activity' && <Activity />}
-            </Suspense>
+            <ErrorBoundary inline label={view} key={view}>
+              <Suspense fallback={<ViewFallback />}>
+                <div className="view" hidden={view !== 'console'}>
+                  <Console visible={view === 'console'} />
+                </div>
+                {view === 'overview' && <Overview />}
+                {view === 'memory' && <Memory />}
+                {view === 'brain' && <Brain />}
+                {view === 'tenants' && <Tenants />}
+                {view === 'benchmark' && <Benchmark />}
+                {view === 'context' && <Context />}
+                {view === 'connect' && <Connect />}
+                {view === 'team' && <Team />}
+                {view === 'activity' && <Activity />}
+              </Suspense>
+            </ErrorBoundary>
           </Stage>
         )}
         <LoadError />

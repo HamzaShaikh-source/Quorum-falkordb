@@ -1,6 +1,8 @@
+import logging
 import uuid
 import time
 from typing import List, Dict, Any
+
 from app.graph.queries import GraphStore
 from app.models.common import (
     NodeKind,
@@ -15,6 +17,8 @@ from app.models.handoffs import Handoff
 from app.services.helpdesk import helpdesk_service, external_key
 from app.services.event_bus import event_bus
 from app.services.access import inherited_scopes
+
+logger = logging.getLogger("quorum.saga")
 
 
 def generate_correction_notice(
@@ -101,16 +105,20 @@ class OutboxSagaWorker:
                     comp.last_error = comp.last_error or "Retry budget exhausted after interrupted delivery"
                     comp.lease_owner = None
                     comp.lease_until = None
-                    handoff = Handoff(id=f"hand_comp_fail_{uuid.uuid4().hex}", kind=HandoffKind.ESCALATION,
-                                      task=f"Confirm compensation result for {node.id}; last delivery was interrupted and retry budget is exhausted.",
-                                      status=HandoffStatus.PENDING, context_root_id=node.id)
+                    handoff = Handoff(
+                        id=f"hand_comp_fail_{uuid.uuid4().hex}",
+                        kind=HandoffKind.ESCALATION,
+                        task=f"Confirm compensation result for {node.id} ({node.action.type}, key={node.action.external_key or 'none'}); last delivery was interrupted ({comp.last_error}). Check HELPDESK_URL and provider logs.",
+                        status=HandoffStatus.PENDING,
+                        context_root_id=node.id,
+                    )
                     store.add_handoff(handoff)
                     store.commit()
                     event_bus.publish(tenant, "handoff_updated", {"handoff": handoff.model_dump()})
                     event_bus.publish(
                         tenant,
                         "compensation_updated",
-                        {"action_id": node.id, "status": comp.status.value, "attempts": comp.attempts},
+                        {"action_id": node.id, "status": comp.status.value, "attempts": comp.attempts, "last_error": comp.last_error},
                     )
                     continue
                 comp.status = CompensationStatus.DISPATCHING
@@ -136,7 +144,8 @@ class OutboxSagaWorker:
                     action_type=node.action.type,
                 )
             except Exception as e:
-                resp = {"status": 500, "error": str(e)}
+                logger.warning("Helpdesk compensation transport error for %s: %s: %s", node.id, type(e).__name__, e)
+                resp = {"status": 500, "error": f"{type(e).__name__}: {e}"[:200]}
 
             with store._lock:
                 if comp.lease_owner != claim_owner:
@@ -148,7 +157,8 @@ class OutboxSagaWorker:
                     comp.status = CompensationStatus.COMPENSATED
                     processed.append(node)
                 else:
-                    comp.last_error = str(resp.get("error") or resp.get("status"))
+                    comp.last_error = str(resp.get("error") or resp.get("detail") or resp.get("status"))[:200]
+                    logger.warning("Compensation attempt %s failed for %s: %s", comp.attempts, node.id, comp.last_error)
                     comp.next_attempt_at = int(time.time() * 1000) + self.retry_ms * (2 ** (comp.attempts - 1))
                     if comp.attempts >= self.max_attempts:
                         comp.status = CompensationStatus.FAILED
@@ -156,7 +166,7 @@ class OutboxSagaWorker:
                         handoff = Handoff(
                             id=f"hand_comp_fail_{uuid.uuid4().hex[:6]}",
                             kind=HandoffKind.ESCALATION,
-                            task=f"Compensation failed for action '{node.id}' after {comp.attempts} attempts. Manual intervention required.",
+                            task=f"Compensation failed for action '{node.id}' ({node.action.type}, key={idempotency_key}) after {comp.attempts} attempts: {comp.last_error}. Verify external service and resolve manually.",
                             status=HandoffStatus.PENDING,
                             context_root_id=node.id,
                         )
@@ -168,7 +178,7 @@ class OutboxSagaWorker:
                 store.commit()
             event_bus.publish(
                 tenant, "compensation_updated",
-                {"action_id": node.id, "status": comp.status.value, "attempts": comp.attempts},
+                {"action_id": node.id, "status": comp.status.value, "attempts": comp.attempts, "last_error": comp.last_error},
             )
 
         return processed
@@ -189,13 +199,13 @@ class OutboxSagaWorker:
                     continue
                 if node.status != Status.HEALTHY or node.stale or action.gate.value != "PASSED":
                     continue
-                if action.delivery_error in ("TOMBSTONED",):
+                if action.delivery_error in ("TOMBSTONED", "PERMANENT_CLIENT_ERROR"):
                     continue
                 if not action.external_key or action.execution_attempts == 0:
                     if action.delivery_error != "LEGACY_REQUIRES_REVIEW":
                         action.delivery_error = "LEGACY_REQUIRES_REVIEW"
                         handoff = Handoff(id=f"hand_legacy_{uuid.uuid4().hex}", kind=HandoffKind.ESCALATION,
-                                          task=f"Confirm historical external delivery for {node.id}; no durable delivery attempt was recorded.",
+                                          task=f"Confirm historical external delivery for {node.id} ({action.type}); no durable delivery attempt was recorded.",
                                           status=HandoffStatus.PENDING, context_root_id=node.id)
                         store.add_handoff(handoff)
                         store.commit()
@@ -207,9 +217,10 @@ class OutboxSagaWorker:
                     continue
                 if action.execution_attempts >= self.max_attempts:
                     if action.delivery_error != "RECONCILIATION_EXHAUSTED":
+                        prev_err = action.delivery_error or "unknown"
                         action.delivery_error = "RECONCILIATION_EXHAUSTED"
                         handoff = Handoff(id=f"hand_execute_{uuid.uuid4().hex}", kind=HandoffKind.ESCALATION,
-                                          task=f"Confirm external delivery for {node.id}; retries exhausted.",
+                                          task=f"Confirm external delivery for {node.id} ({action.type}, key={action.external_key}); retries exhausted (last error: {prev_err}). Check HELPDESK_URL and provider status.",
                                           status=HandoffStatus.PENDING, context_root_id=node.id)
                         store.add_handoff(handoff)
                         store.commit()
@@ -223,12 +234,14 @@ class OutboxSagaWorker:
             try:
                 response = helpdesk_service.execute_action(action.external_key, action.type, action.payload)
             except Exception as exc:
-                response = {"status": 502, "error": type(exc).__name__}
+                logger.warning("Reconciliation transport error for %s: %s: %s", node.id, type(exc).__name__, exc)
+                response = {"status": 502, "error": f"{type(exc).__name__}: {exc}"[:200]}
             with store._lock:
                 if action.execution_lease_owner != claim_owner:
                     continue
                 action.execution_lease_owner = None
-                if response.get("status") == 200:
+                resp_status = int(response.get("status") or 500)
+                if resp_status == 200:
                     action.confirmed = True
                     action.delivery_error = None
                     action.execution_lease_until = None
@@ -237,11 +250,32 @@ class OutboxSagaWorker:
                         "action_executed",
                         {"action_id": node.id, "confirmed": True},
                     )
-                elif response.get("status") == 409:
+                elif resp_status == 409:
                     action.delivery_error = "TOMBSTONED"
                     action.execution_lease_until = None
+                    event_bus.publish(
+                        tenant,
+                        "action_executed",
+                        {"action_id": node.id, "confirmed": False},
+                    )
+                elif 400 <= resp_status < 500 and resp_status not in (408, 429):
+                    action.delivery_error = "PERMANENT_CLIENT_ERROR"
+                    action.execution_lease_until = None
+                    err_msg = str(response.get("error") or response.get("detail") or resp_status)[:200]
+                    logger.error("Permanent %s rejection reconciling %s: %s", resp_status, node.id, err_msg)
+                    handoff = Handoff(
+                        id=f"hand_exec_4xx_{uuid.uuid4().hex[:8]}",
+                        kind=HandoffKind.ESCALATION,
+                        task=f"External service rejected action {node.id} ({action.type}) with HTTP {resp_status}: {err_msg}. Fix payload and re-stage.",
+                        status=HandoffStatus.PENDING,
+                        context_root_id=node.id,
+                    )
+                    store.add_handoff(handoff)
+                    event_bus.publish(tenant, "handoff_updated", {"handoff": handoff.model_dump()})
                 elif not action.confirmed:
-                    action.delivery_error = str(response.get("error") or response.get("status"))
+                    action.delivery_error = str(response.get("error") or response.get("detail") or resp_status)[:200]
+                    # Short exponential backoff instead of holding a full 30s lease on transient errors
+                    action.execution_lease_until = int(time.time() * 1000) + min(30000, self.retry_ms * (2 ** (action.execution_attempts - 1)))
                 store.commit()
 
 

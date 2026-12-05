@@ -24,9 +24,21 @@ def main() -> int:
     a = ap.parse_args()
     from falkordb import FalkorDB
 
-    u = urlparse(URL)
-    db = FalkorDB(host=u.hostname or "localhost", port=u.port or 6379, username=u.username, password=u.password)
-    graphs = [g for g in db.list_graphs() if g.startswith("quorum:") and (not a.tenant or g == f"quorum:{a.tenant}")]
+    try:
+        u = urlparse(URL)
+        db = FalkorDB(
+            host=u.hostname or "localhost",
+            port=u.port or 6379,
+            username=u.username,
+            password=u.password,
+            ssl=(u.scheme == "rediss"),
+            socket_connect_timeout=5.0,
+            socket_timeout=10.0,
+        )
+        graphs = [g for g in db.list_graphs() if g.startswith("quorum:") and (not a.tenant or g == f"quorum:{a.tenant}")]
+    except Exception as exc:
+        print(f"reset_data: could not connect to FalkorDB at {URL}: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
     if not graphs:
         print("nothing to delete: already clean")
         return 0

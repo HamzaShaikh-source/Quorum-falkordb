@@ -6,13 +6,15 @@ Delivers tested Cypher statements returning plain Python dicts.
 Logs every query execution to an in-memory query log for the UI 'Show Cypher' drawer.
 """
 
-import os
-import random
-import time
 import json
 import logging
+import math
+import os
+import random
 import threading
+import time
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 from falkordb import FalkorDB
 
 logger = logging.getLogger("quorum.graph")
@@ -22,38 +24,58 @@ QUERY_LOG: List[Dict[str, Any]] = []
 MAX_QUERY_LOG_SIZE = 500
 
 _db_client: Optional[FalkorDB] = None
+_db_lock = threading.Lock()
+_log_lock = threading.Lock()
 _record_lock = threading.Lock()
 
 
 def get_db(host: Optional[str] = None, port: Optional[int] = None) -> FalkorDB:
     global _db_client
-    if _db_client is None:
-        h = host or os.getenv("QUORUM_FALKORDB_HOST", os.getenv("FALKORDB_HOST"))
-        p = port
-        if not h and os.getenv("QUORUM_FALKORDB_URL"):
-            url = os.getenv("QUORUM_FALKORDB_URL", "")
-            if "//" in url:
-                netloc = url.split("//", 1)[1].split("/", 1)[0]
-                if "@" in netloc:
-                    netloc = netloc.split("@", 1)[1]
-                if ":" in netloc:
-                    h, port_str = netloc.split(":", 1)
-                    if p is None:
-                        try:
-                            p = int(port_str)
-                        except ValueError:
-                            pass
-                else:
-                    h = netloc
-        if not h:
-            h = "localhost"
-        if not p:
-            try:
-                p = int(os.getenv("QUORUM_FALKORDB_PORT", os.getenv("FALKORDB_PORT", "6379")))
-            except ValueError:
-                p = 6379
-        _db_client = FalkorDB(host=h, port=p)
-    return _db_client
+    if _db_client is not None:
+        return _db_client
+    with _db_lock:
+        if _db_client is None:
+            url = os.getenv("QUORUM_FALKORDB_URL", os.getenv("FALKORDB_URL", "")).strip()
+            h = host or os.getenv("QUORUM_FALKORDB_HOST", os.getenv("FALKORDB_HOST"))
+            p = port
+            username: Optional[str] = None
+            password: Optional[str] = os.getenv("QUORUM_FALKORDB_PASSWORD", os.getenv("FALKORDB_PASSWORD")) or None
+            ssl = False
+            if url:
+                try:
+                    parsed = urlparse(url)
+                    if not h and parsed.hostname:
+                        h = parsed.hostname
+                    if p is None and parsed.port is not None:
+                        p = parsed.port
+                    if parsed.username:
+                        username = parsed.username
+                    if parsed.password and not password:
+                        password = parsed.password
+                    ssl = parsed.scheme == "rediss"
+                except ValueError as exc:
+                    logger.warning("Invalid FalkorDB URL %r: %s", url, exc)
+            if not h:
+                h = "localhost"
+            if p is None:
+                try:
+                    p = int(os.getenv("QUORUM_FALKORDB_PORT", os.getenv("FALKORDB_PORT", "6379")))
+                except ValueError:
+                    p = 6379
+            kwargs: Dict[str, Any] = {
+                "host": h,
+                "port": p,
+                "socket_connect_timeout": 5.0,
+                "socket_timeout": 15.0,
+            }
+            if username:
+                kwargs["username"] = username
+            if password:
+                kwargs["password"] = password
+            if ssl:
+                kwargs["ssl"] = True
+            _db_client = FalkorDB(**kwargs)
+        return _db_client
 
 
 def log_query(name: str, cypher: str, ms: float, rows: int, request_id: Optional[str] = None):
@@ -65,13 +87,15 @@ def log_query(name: str, cypher: str, ms: float, rows: int, request_id: Optional
         "ms": round(ms, 2),
         "rows": rows,
     }
-    QUERY_LOG.append(entry)
-    if len(QUERY_LOG) > MAX_QUERY_LOG_SIZE:
-        QUERY_LOG.pop(0)
+    with _log_lock:
+        QUERY_LOG.append(entry)
+        if len(QUERY_LOG) > MAX_QUERY_LOG_SIZE:
+            del QUERY_LOG[: len(QUERY_LOG) - MAX_QUERY_LOG_SIZE]
 
 
 def get_query_log(limit: int = 50) -> List[Dict[str, Any]]:
-    return list(reversed(QUERY_LOG[-limit:]))
+    with _log_lock:
+        return list(reversed(QUERY_LOG[-limit:]))
 
 
 PENDING_MSG = "Max pending queries exceeded"
@@ -118,8 +142,8 @@ def get_graph(tenant_id: str, kind: str = "commons"):
         res = _robust_query(g, "MATCH (m:Meta {id: 'meta'}) RETURN m.epoch")
         if not res.result_set:
             _robust_query(g, "CREATE (:Meta {id: 'meta', epoch: 1})")
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Failed to ensure Meta node on %s: %s", graph_name, exc)
     return g
 
 
@@ -142,8 +166,10 @@ def ensure_indexes(tenant_id: str):
     for q in queries:
         try:
             g.query(q)
-        except Exception:
-            pass
+        except Exception as exc:
+            msg = str(exc).lower()
+            if "already indexed" not in msg and "equivalent" not in msg and "already exists" not in msg:
+                logger.warning("Index creation failed for %s (%s): %s", tenant_id, q, exc)
 
 
 # =========================================================================
@@ -464,8 +490,8 @@ def create_compensations(
             """
             try:
                 g.query(cypher_escl, {"action_id": aid})
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Escalation alert/handoff creation failed for %s: %s", aid, exc)
         if res.result_set:
             results.append({"compensation_id": cid, "action_id": aid, "status": "PENDING_COMPENSATION"})
     return results
@@ -1144,8 +1170,8 @@ def record_episode(
                 "message_id": message_id,
                 "ts": ts,
             })
-        except Exception:
-            pass  # No prior message — first in session, no NEXT link needed
+        except Exception as exc:
+            logger.debug("record_episode NEXT link skipped for %s: %s", message_id, exc)
 
         return {"success": True, "message_id": message_id, "session_id": session_id}
 
@@ -1642,18 +1668,18 @@ def brain_ask(
     effective_threshold = min_confidence if min_confidence is not None else threshold
 
     # Step 1: Vector retrieval — healthy, non-stale facts only
-    if embedding:
-        vec_str = ", ".join(str(v) for v in embedding)
-        cypher_retrieve = f"""
+    clean_embedding = [float(v) for v in (embedding or []) if isinstance(v, (int, float)) and math.isfinite(float(v))] if embedding else None
+    if clean_embedding:
+        cypher_retrieve = """
         MATCH (f:Fact:MemoryNode)
         WHERE f.status = 'HEALTHY' AND (f.stale IS NULL OR f.stale = false)
               AND f.embedding IS NOT NULL
-        WITH f, vec.cosineDistance(f.embedding, vecf32([{vec_str}])) AS dist
+        WITH f, vec.cosineDistance(f.embedding, vecf32($vec)) AS dist
         ORDER BY dist ASC
         LIMIT $k
         RETURN f.id, f.key, f.text, f.value, f.source_ref, dist
         """
-        params: Dict[str, Any] = {"k": k}
+        params: Dict[str, Any] = {"vec": clean_embedding, "k": k}
         t0 = time.time()
         res = g.query(cypher_retrieve, params)
         ms1 = (time.time() - t0) * 1000
@@ -1661,7 +1687,7 @@ def brain_ask(
     else:
         # Keyword fallback: try candidate keywords in descending length order
         import re as _re
-        raw_tokens = [_re.sub(r'[^a-z0-9]', '', w) for w in question.lower().split()]
+        raw_tokens = [_re.sub(r"[^\w]", "", w, flags=_re.UNICODE) for w in (question or "").lower().split()]
         raw_tokens = [t for t in raw_tokens if len(t) > 3]
 
         candidates = []

@@ -299,11 +299,16 @@ def request_connect(store, peer_ref: str, person: str, message: str = "") -> Dic
         raise FedError(f"Could not reach {peer['name']} at {url}: {type(exc).__name__}.", 502, "UPSTREAM")
     if r.status_code != 200:
         raise FedError(_upstream_error(r, peer["name"]), 502, "UPSTREAM")
-    body = r.json()
+    try:
+        body = r.json()
+    except ValueError as exc:
+        raise FedError(f"{peer['name']} returned invalid JSON", 502, "UPSTREAM") from exc
+    if not isinstance(body, dict) or not body.get("request_id") or not body.get("secret"):
+        raise FedError(f"{peer['name']} returned an incomplete connect response", 502, "UPSTREAM")
     with store._lock:
         _fed(store)["outbox"].append({
             "id": f"co_{uuid.uuid4().hex[:8]}", "peer_id": peer["hub_id"], "peer_name": peer["name"], "peer_url": url,
-            "remote_id": body["request_id"], "secret": body["secret"], "status": "pending", "created_at": int(time.time() * 1000),
+            "remote_id": str(body["request_id"]), "secret": str(body["secret"]), "status": "pending", "created_at": int(time.time() * 1000),
         })
     return {"peer": peer["name"], "status": "pending"}
 
@@ -395,7 +400,13 @@ def peer_post(store, peer_ref: str, path: str, body: Dict[str, Any]) -> Dict[str
         raise FedError(f"Could not reach {c['peer_name']}: {type(exc).__name__}.", 502, "UPSTREAM")
     if r.status_code != 200:
         raise FedError(_upstream_error(r, c["peer_name"]), 502, "UPSTREAM")
-    return r.json()
+    try:
+        data = r.json()
+    except ValueError as exc:
+        raise FedError(f"{c['peer_name']} returned invalid JSON", 502, "UPSTREAM") from exc
+    if not isinstance(data, dict):
+        raise FedError(f"{c['peer_name']} returned unexpected payload", 502, "UPSTREAM")
+    return data
 
 
 def reset_for_tests() -> None:

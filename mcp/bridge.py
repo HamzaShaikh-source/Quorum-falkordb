@@ -10,6 +10,7 @@ with your token in the Authorization header, so there is one writer, one graph, 
 """
 import argparse
 import asyncio
+import logging
 import os
 import sys
 
@@ -23,77 +24,101 @@ from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 from mcp.shared._httpx_utils import create_mcp_http_client
 
+logger = logging.getLogger("quorum.bridge")
+_READ_ONLY_TOOLS = {
+    "retrieve_context",
+    "explain_blast_radius",
+    "get_map",
+    "get_node",
+    "find_path",
+    "delta",
+    "recall_as_of",
+    "quorum_connections",
+    "peer_retrieve",
+    "quorum_discover",
+}
+
 
 def _err(text: str) -> types.CallToolResult:
     return types.CallToolResult(content=[types.TextContent(type="text", text=text)], is_error=True)
+
+
+def _format_exc(exc: BaseException) -> str:
+    if isinstance(exc, BaseExceptionGroup) and exc.exceptions:
+        parts = [_format_exc(sub) for sub in exc.exceptions]
+        return "; ".join(dict.fromkeys(parts))
+    return f"{type(exc).__name__}: {exc}"
 
 
 async def serve(url: str, token: str) -> None:
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     lock = asyncio.Lock()
 
-    async def _run_call(call_fn):
-        async with lock:
-            async with create_mcp_http_client(headers=headers) as http:
-                async with Client(streamable_http_client(url, http_client=http), mode="legacy") as upstream:
-                    return await call_fn(upstream)
+    http = create_mcp_http_client(headers=headers)
+    await http.__aenter__()
+    client_cm = Client(streamable_http_client(url, http_client=http), mode="legacy")
+    upstream = await client_cm.__aenter__()
 
-    async with create_mcp_http_client(headers=headers) as http:
+    async def _reset_upstream():
+        nonlocal http, client_cm, upstream
+        for cm in (client_cm, http):
+            try:
+                await cm.__aexit__(None, None, None)
+            except Exception as exc:
+                logger.debug("Ignoring upstream close error during reset: %s", exc)
+        http = create_mcp_http_client(headers=headers)
+        await http.__aenter__()
         client_cm = Client(streamable_http_client(url, http_client=http), mode="legacy")
         upstream = await client_cm.__aenter__()
 
-        async def _reset_upstream():
-            nonlocal http, client_cm, upstream
-            for cm in (client_cm, http):
-                try:
-                    await cm.__aexit__(None, None, None)
-                except Exception:
-                    pass
-            http = create_mcp_http_client(headers=headers)
-            await http.__aenter__()
-            client_cm = Client(streamable_http_client(url, http_client=http), mode="legacy")
-            upstream = await client_cm.__aenter__()
+    try:
+        async def on_list_tools(ctx, params):
+            async with lock:
+                last_exc: Exception | None = None
+                for attempt in range(2):
+                    try:
+                        return types.ListToolsResult(tools=(await upstream.list_tools()).tools)
+                    except Exception as exc:
+                        last_exc = exc
+                        logger.warning("Bridge list_tools failed (attempt %d): %s", attempt + 1, _format_exc(exc))
+                        if attempt == 0:
+                            try:
+                                await _reset_upstream()
+                                continue
+                            except Exception as re_exc:
+                                last_exc = re_exc
+                                break
+                raise RuntimeError(f"Quorum hub unreachable while listing tools: {_format_exc(last_exc) if last_exc else 'unknown error'}")
 
-        try:
-            async def on_list_tools(ctx, params):
-                async with lock:
-                    for attempt in range(2):
-                        try:
-                            return types.ListToolsResult(tools=(await upstream.list_tools()).tools)
-                        except Exception:
-                            if attempt == 0:
-                                try:
-                                    await _reset_upstream()
-                                    continue
-                                except Exception:
-                                    break
-                    return types.ListToolsResult(tools=[])
+        async def on_call_tool(ctx, params):
+            async with lock:
+                last_exc: Exception | None = None
+                can_retry = params.name in _READ_ONLY_TOOLS
+                attempts = 2 if can_retry else 1
+                for attempt in range(attempts):
+                    try:
+                        return await upstream.call_tool(params.name, params.arguments or {})
+                    except Exception as e:
+                        last_exc = e
+                        logger.warning("Bridge call_tool(%s) failed (attempt %d): %s", params.name, attempt + 1, _format_exc(e))
+                        if can_retry and attempt == 0:
+                            try:
+                                await _reset_upstream()
+                                continue
+                            except Exception as re_exc:
+                                last_exc = re_exc
+                                break
+                return _err(f"Quorum hub error: {_format_exc(last_exc) if last_exc else 'unknown error'}")
 
-            async def on_call_tool(ctx, params):
-                async with lock:
-                    last_exc: Exception | None = None
-                    for attempt in range(2):
-                        try:
-                            return await upstream.call_tool(params.name, params.arguments or {})
-                        except Exception as e:
-                            last_exc = e
-                            if attempt == 0:
-                                try:
-                                    await _reset_upstream()
-                                    continue
-                                except Exception as re_exc:
-                                    last_exc = re_exc
-                                    break
-                    return _err(f"Quorum hub error: {type(last_exc).__name__}: {last_exc}")
-
-            server = Server("quorum-bridge", on_list_tools=on_list_tools, on_call_tool=on_call_tool)
-            async with stdio_server() as (read, write):
-                await server.run(read, write, server.create_initialization_options())
-        finally:
+        server = Server("quorum-bridge", on_list_tools=on_list_tools, on_call_tool=on_call_tool)
+        async with stdio_server() as (read, write):
+            await server.run(read, write, server.create_initialization_options())
+    finally:
+        for cm in (client_cm, http):
             try:
-                await client_cm.__aexit__(None, None, None)
-            except Exception:
-                pass
+                await cm.__aexit__(None, None, None)
+            except Exception as exc:
+                logger.debug("Ignoring close error on bridge shutdown: %s", exc)
 
 
 def main() -> None:

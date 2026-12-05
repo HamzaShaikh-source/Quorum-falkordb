@@ -1,6 +1,6 @@
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from app.auth import AuthContext, get_auth_context, require_role
 from app.graph.queries import get_graph_store
 from app.models.workspace import (
@@ -25,9 +25,10 @@ def _fail(e: ws.WorkspaceError) -> HTTPException:
     return HTTPException(status_code=e.status, detail={"error": {"code": e.code, "message": e.message}})
 
 
-def _done(auth: AuthContext, store, extra: Optional[dict] = None) -> dict:
+def _done(auth: AuthContext, store, extra: Optional[dict] = None, request_id: Optional[str] = None, publish: bool = True) -> dict:
     out = ws.public_view(store)
-    event_bus.publish(auth.tenant, "workspace_changed", {})
+    if publish:
+        event_bus.publish(auth.tenant, "workspace_changed", {}, request_id=request_id)
     if extra:
         out.update(extra)
     return out
@@ -39,18 +40,27 @@ def get_workspace(auth: AuthContext = Depends(get_auth_context)):
 
 
 @router.put("/workspace")
-def patch_workspace(body: WorkspacePatch, auth: AuthContext = Depends(require_role(["human"]))):
+def patch_workspace(body: WorkspacePatch, request: Request, auth: AuthContext = Depends(require_role(["human"]))):
     store = get_graph_store(auth.tenant)
-    try:
-        if body.org is not None:
-            ws.rename(store, body.org)
-        if body.plan is not None:
-            ws.set_plan(store, body.plan)
-        if body.hub is not None:
-            ws.set_hub(store, body.hub)
-    except ws.WorkspaceError as e:
-        raise _fail(e)
-    return _done(auth, store)
+    req_id = getattr(request.state, "request_id", None)
+    changed = False
+    with store._lock:
+        w = ws._ws(store)
+        snap = {k: v for k, v in w.items() if k in ("org", "plan", "hub")}
+        try:
+            if body.org is not None:
+                ws.rename(store, body.org)
+                changed = True
+            if body.plan is not None:
+                ws.set_plan(store, body.plan)
+                changed = True
+            if body.hub is not None:
+                ws.set_hub(store, body.hub)
+                changed = True
+        except ws.WorkspaceError as e:
+            w.update(snap)
+            raise _fail(e)
+    return _done(auth, store, request_id=req_id, publish=changed)
 
 
 @router.post("/workspace/teams")
@@ -167,4 +177,6 @@ def leaver_report(member_id: str, auth: AuthContext = Depends(require_role(["hum
         m = next((x for x in ws._ws(store)["members"] if x["id"] == member_id), None)
     if m is None:
         raise HTTPException(status_code=404, detail={"error": {"code": "NOT_FOUND", "message": "That member does not exist."}})
+    if store.persister is not None:
+        store.persister.sync()
     return report(store, m)

@@ -24,7 +24,7 @@ SCHEMA_PATH = os.path.join(os.path.dirname(__file__), "..", "contracts", "events
 
 @pytest.fixture(scope="module")
 def events_schema():
-    with open(SCHEMA_PATH, "r") as f:
+    with open(SCHEMA_PATH, "r", encoding="utf-8") as f:
         return json.load(f)
 
 

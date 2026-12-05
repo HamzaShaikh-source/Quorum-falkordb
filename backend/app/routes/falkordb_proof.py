@@ -46,6 +46,8 @@ def _pick_root(store, wanted: Optional[str], visible_ids: set[str]) -> Optional[
 
 @router.get("/falkordb/proof")
 def proof(root: Optional[str] = Query(None, max_length=80), auth: AuthContext = Depends(require_role(["human", "auditor"]))) -> Dict[str, Any]:
+    import logging
+
     store = get_graph_store(auth.tenant)
     out: Dict[str, Any] = {
         "tenant": auth.tenant,
@@ -62,6 +64,9 @@ def proof(root: Optional[str] = Query(None, max_length=80), auth: AuthContext = 
                 "edges": g._q("proof_count_edges", "MATCH (:QNode)-[r]->(:QNode) RETURN count(r)", {}).result_set[0][0],
             }
         except Exception as exc:  # noqa: BLE001
+            if exc.__class__.__module__.split(".")[0] in ("redis", "falkordb"):
+                raise
+            logging.getLogger("quorum.proof").warning("proof count query failed: %s", exc)
             out["database"] = {"error": str(exc)[:200]}
     viewer = ws.viewer_for(store, auth.member_id)
     with store._lock:

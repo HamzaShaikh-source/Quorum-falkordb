@@ -146,8 +146,14 @@ def remember_fact(
     }
 
 
-def observe_text(auth: Dict[str, Any], text: str, source: str = "chat", dry_run: bool = False, scope: str = "commons") -> Dict[str, Any]:
+def observe_text(auth: Dict[str, Any], text: str, source: str = "chat", dry_run: bool = False, scope: str = "commons", request_id: Optional[str] = None) -> Dict[str, Any]:
     """Pull durable facts out of text the agent already produced and store them with their source sentence."""
+    if not isinstance(text, str) or not text.strip():
+        return {"error": "text must be a non-empty string.", "success": False}
+    if len(text) > 100000:
+        return {"error": "text exceeds maximum length (100,000 characters).", "success": False}
+    if not isinstance(source, str) or len(source) > 60:
+        return {"error": "source must be a string of at most 60 characters.", "success": False}
     store = get_graph_store(auth["tenant"])
     if scope == "team" and not auth.get("team_id"):
         return {"error": "scope=team needs a member token that belongs to a team.", "success": False}
@@ -331,6 +337,12 @@ def stage_action(
 
     viewer = _viewer(auth, store)
 
+    if not isinstance(action_type, str) or not action_type.strip():
+        return {
+            "epoch": store.epoch,
+            "error": "Atomic derivation check failed: action_type must be a non-empty string.",
+            "success": False,
+        }
     if not isinstance(label, str) or not label.strip():
         return {
             "epoch": store.epoch,
@@ -438,6 +450,8 @@ def stage_action(
 
 def execute_action(id: str, token: str = "") -> Dict[str, Any]:
     """Runs atomic execute guard and dispatches to external Helpdesk."""
+    from app.db import FalkorUnavailable
+
     auth = _get_auth(token)
     store = get_graph_store(auth["tenant"])
 
@@ -451,6 +465,16 @@ def execute_action(id: str, token: str = "") -> Dict[str, Any]:
             "executed": bool(act and act.executed),
             "confirmed": bool(act and act.confirmed),
             "success": True,
+        }
+    except FalkorUnavailable:
+        raise
+    except HTTPException as e:
+        msg = e.detail["error"]["message"] if isinstance(e.detail, dict) and "error" in e.detail else str(e.detail)
+        return {
+            "epoch": store.epoch,
+            "action_id": id,
+            "error": msg,
+            "success": False,
         }
     except Exception as e:
         return {
@@ -565,7 +589,11 @@ def review_handoff(id: str, decision: str, token: str = "", note: Optional[str] 
                     alert_node.label = f"Retraction approved, delivery pending: {target.context_root_id}"[:120]
                     event_bus.publish(auth["tenant"], "node_updated", {"node": alert_node.model_dump()})
 
-        store.commit()
+        try:
+            store.commit()
+        except Exception:
+            store.rollback()
+            raise
         event_bus.publish(
             auth["tenant"],
             "handoff_updated",

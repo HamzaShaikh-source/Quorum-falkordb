@@ -6,6 +6,7 @@ import { adjacency, ancestors } from '../state/insights';
 import { useStore, visibleGraph } from '../state/store';
 import { getPreview } from '../state/endpoints';
 import { Icon } from './Icon';
+import { friendlyError } from './ui';
 
 export function ContextMenu() {
   const menu = useStore((s) => s.ctxMenu);
@@ -96,7 +97,7 @@ export function ContextMenu() {
             set({ previewIds: p.node_ids });
             st.pushToast(copy.containment.dryRunLine(p.facts, p.conclusions, p.actions.staged, p.actions.executed_reversible + p.actions.executed_compensable, p.actions.executed_irreversible));
           })
-          .catch(() => undefined);
+          .catch((e) => st.pushToast(friendlyError(e), 'bad'));
       },
     },
     {
@@ -111,8 +112,14 @@ export function ContextMenu() {
       icon: 'copy',
       label: tools.ctx.copy,
       run: () => {
-        void navigator.clipboard?.writeText(menu.id).catch(() => undefined);
-        st.pushToast(tools.ctx.copied(menu.id));
+        if (navigator.clipboard?.writeText) {
+          void navigator.clipboard
+            .writeText(menu.id)
+            .then(() => st.pushToast(tools.ctx.copied(menu.id)))
+            .catch(() => st.pushToast(`Could not copy ${menu.id} to clipboard.`, 'bad'));
+        } else {
+          st.pushToast(`Clipboard unavailable — node ID: ${menu.id}`, 'warn');
+        }
       },
     },
   ];

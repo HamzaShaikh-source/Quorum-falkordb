@@ -121,9 +121,13 @@ class AuditorService:
     def quarantine(self, store: GraphStore, root_id: str, reason: str = "Invalidated", tenant: str = "acme", request_id: Optional[str] = None) -> List[Dict[str, Any]]:
         # The one persisted diff includes quarantine, epoch, notices and compensation intent.
         with store._lock:
-            affected = self._quarantine(store, root_id, reason, tenant, request_id)
-            store.commit(request_id)
-            return affected
+            try:
+                affected = self._quarantine(store, root_id, reason, tenant, request_id)
+                store.commit(request_id)
+                return affected
+            except Exception:
+                store.rollback()
+                raise
 
     def _quarantine(
         self,

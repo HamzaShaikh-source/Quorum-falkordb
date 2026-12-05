@@ -18,7 +18,12 @@ export async function startAutopilot(): Promise<void> {
   set({ autopilot: true, view: 'console', tab: 'graph', brainQuestion: null });
   const step = async (s: string, wait: number) => {
     if (!alive()) return;
-    await runStep(s).catch(() => undefined);
+    try {
+      await runStep(s);
+    } catch (e) {
+      const msg = e instanceof Error && e.message ? e.message : 'Scenario step failed';
+      useStore.getState().pushToast(`Autopilot (${s}): ${msg}`, 'bad');
+    }
     await sleep(wait);
   };
   try {

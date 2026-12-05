@@ -82,7 +82,9 @@ class HTTPHelpdeskService:
         try:
             result = response.json()
         except ValueError:
-            result = {"error": "Invalid JSON from helpdesk"}
+            result = {"error": f"Invalid JSON from helpdesk (HTTP {response.status_code})"}
+        if not isinstance(result, dict):
+            result = {"error": f"Unexpected JSON type from helpdesk: {type(result).__name__}", "raw": result}
         return {**result, "status": response.status_code}
 
     def execute_action(self, idempotency_key: str, action_type: str, payload=None):
@@ -105,13 +107,19 @@ def external_key(tenant: str, node) -> str:
 
 
 def configured_helpdesk():
+    import logging
     from app.config import settings
+    from app.observability import report_issue
 
     url = os.getenv("HELPDESK_URL", "").strip()
     mode = os.getenv("QUORUM_HELPDESK_MODE", "http" if url else "mock" if settings.ENV != "production" else "http")
     if mode == "mock" and settings.ENV != "production":
         return MockHelpdeskService()
     if mode != "http" or not url:
+        msg = "HELPDESK_URL is not configured in production; external action execution and compensation will fail."
+        logging.getLogger("quorum.helpdesk").warning(msg)
+        if settings.ENV == "production":
+            report_issue("helpdesk", msg)
         # Do not turn a production configuration mistake into fake external success.
         return HTTPHelpdeskService("http://127.0.0.1:1")
     return HTTPHelpdeskService(url)

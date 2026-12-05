@@ -94,7 +94,10 @@ def main() -> int:
         path = Path(tpath)
         sid = payload.get("session_id") or path.stem
         state = Path(tempfile.gettempdir()) / f"quorum-observer-{re.sub(r'[^A-Za-z0-9_-]', '', sid)}.offset"
-        start = 0 if a.from_start or not state.exists() else int(state.read_text() or 0)
+        try:
+            start = 0 if a.from_start or not state.exists() else int(state.read_text(encoding="utf8").strip() or 0)
+        except ValueError:
+            start = 0
         text, end = new_text(path, start, os.getenv("QUORUM_OBSERVE_TOOL_RESULTS") == "1")
         if text.strip():
             hub = os.getenv("QUORUM_URL", "http://localhost:8000")

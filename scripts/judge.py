@@ -37,6 +37,8 @@ def free_port(start: int) -> int:
 
 def load_setup():
     spec = importlib.util.spec_from_file_location("quorum_setup", ROOT / "scripts" / "setup.py")
+    if spec is None or spec.loader is None:
+        raise SystemExit("Unable to load scripts/setup.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod

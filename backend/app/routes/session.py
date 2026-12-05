@@ -22,9 +22,11 @@ def role_guide(auth: AuthContext = Depends(get_auth_context)):
 
 @router.get("/dev-config")
 def dev_config():
-    """The built-in demo tokens, for the console in a local demo. It exists only when QUORUM_ENV=development."""
-    if settings.ENV != "development" or not settings.DEMO:
+    """The built-in demo tokens, for the console in a local demo. It exists only when QUORUM_ENV=development and QUORUM_DEMO=1."""
+    if settings.ENV != "development":
         raise HTTPException(status_code=404, detail={"error": {"code": "NOT_FOUND", "message": "Not available outside development."}})
+    if not settings.DEMO:
+        raise HTTPException(status_code=404, detail={"error": {"code": "NOT_FOUND", "message": "Guided demo mode is off (set QUORUM_DEMO=1)."}})
     tokens: dict = {}
     builtin = type(settings).model_fields["DEMO_TOKENS"].default
     for tok, info in settings.DEMO_TOKENS.items():

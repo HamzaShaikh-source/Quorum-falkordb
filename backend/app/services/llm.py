@@ -74,27 +74,30 @@ class LLMAdapter:
                 client = genai.Client()
                 model_name = self.model or "gemini-2.5-flash"
                 resp = client.models.generate_content(model=model_name, contents=prompt)
-                return (resp.text or "").strip()
+                return (getattr(resp, "text", None) or "").strip()
             elif self.active_provider == "openai":
                 import openai
-                oai = openai.OpenAI()
+                oai = openai.OpenAI(timeout=15.0)
                 model_name = self.model or "gpt-4o-mini"
                 oresp = oai.chat.completions.create(
                     model=model_name,
                     messages=[{"role": "user", "content": prompt}],
                     max_tokens=100,
                 )
-                return (oresp.choices[0].message.content or "").strip()
+                choices = getattr(oresp, "choices", None) or []
+                msg = getattr(choices[0], "message", None) if choices else None
+                return (getattr(msg, "content", None) or "").strip()
             elif self.active_provider == "anthropic":
                 import anthropic
-                client = anthropic.Anthropic()
+                client = anthropic.Anthropic(timeout=15.0)
                 model_name = self.model or "claude-3-5-haiku-latest"
                 resp = client.messages.create(
                     model=model_name,
                     messages=[{"role": "user", "content": prompt}],
                     max_tokens=100,
                 )
-                return resp.content[0].text.strip()
+                blocks = getattr(resp, "content", None) or []
+                return (getattr(blocks[0], "text", None) or "").strip() if blocks else ""
         except Exception as e:
             logger.warning(f"Live LLM call failed ({e}); using deterministic fallback.")
 

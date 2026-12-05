@@ -33,6 +33,7 @@ export function PromptDiff() {
           </select>
         </label>
       </div>
+      {agents.isError && <ErrorState error={agents.error} onRetry={() => void agents.refetch()} />}
       {q.isLoading && <Skeleton lines={6} />}
       {q.isError && <ErrorState error={q.error} onRetry={() => void q.refetch()} />}
       {q.data && q.data.before.length === 0 && <Empty>{copy.diff.empty}</Empty>}

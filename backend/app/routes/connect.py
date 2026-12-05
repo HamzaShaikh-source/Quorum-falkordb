@@ -1,4 +1,5 @@
 """Connecting hubs: the public handshake another machine uses, and the admin side (inbox, outgoing requests, peers)."""
+import math
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -72,7 +73,12 @@ def hello() -> Dict[str, Any]:
 def create_request(body: ConnectRequestIn, request: Request) -> Dict[str, Any]:
     ok, wait = _public_limiter.allow(_ip(request))
     if not ok:
-        raise HTTPException(status_code=429, detail={"error": {"code": "RATE_LIMITED", "message": f"Slow down. Try again in {wait:.0f}s."}})
+        sec = max(1, math.ceil(wait))
+        raise HTTPException(
+            status_code=429,
+            detail={"error": {"code": "RATE_LIMITED", "message": f"Slow down. Try again in {sec}s."}},
+            headers={"Retry-After": str(sec)},
+        )
     try:
         return fed.create_request(_hub_store(), body.person, body.hub, body.message)
     except fed.FedError as e:
@@ -83,7 +89,12 @@ def create_request(body: ConnectRequestIn, request: Request) -> Dict[str, Any]:
 def request_status(request_id: str, request: Request, x_connect_secret: str = Header("", max_length=80)) -> Dict[str, Any]:
     ok, wait = _public_limiter.allow("status:" + _ip(request))
     if not ok:
-        raise HTTPException(status_code=429, detail={"error": {"code": "RATE_LIMITED", "message": f"Slow down. Try again in {wait:.0f}s."}})
+        sec = max(1, math.ceil(wait))
+        raise HTTPException(
+            status_code=429,
+            detail={"error": {"code": "RATE_LIMITED", "message": f"Slow down. Try again in {sec}s."}},
+            headers={"Retry-After": str(sec)},
+        )
     try:
         return fed.collect(_hub_store(), request_id, x_connect_secret)
     except fed.FedError as e:

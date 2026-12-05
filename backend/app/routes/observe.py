@@ -1,16 +1,19 @@
+import logging
 from typing import Any, Dict
 
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field, field_validator
 
 from app.auth import AuthContext, get_auth_context
 from app.graph.queries import get_graph_store
+from app.models.common import ErrorCode
 from app.services import context_pack as cp, embeddings, mcp_tools
 from app.services import workspace as ws
 from app.services.mcp_guard import record_event
 
 router = APIRouter()
+logger = logging.getLogger("quorum.observe")
 
 
 class ObserveIn(BaseModel):
@@ -19,16 +22,24 @@ class ObserveIn(BaseModel):
     dry_run: bool = False
     scope: str = "commons"
 
+    @field_validator("text")
+    @classmethod
+    def _non_blank_text(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("text must not be empty or whitespace")
+        return v
+
 
 @router.post("/observe")
-def observe_route(body: ObserveIn, auth: AuthContext = Depends(get_auth_context)):
+def observe_route(body: ObserveIn, request: Request, auth: AuthContext = Depends(get_auth_context)):
     if auth.role == "auditor":
-        raise HTTPException(status_code=403, detail={"error": {"code": "FORBIDDEN_ROLE", "message": "Auditors do not write facts."}})
+        raise HTTPException(status_code=403, detail={"error": {"code": ErrorCode.FORBIDDEN_ROLE.value, "message": "Auditors do not write facts."}})
     info = {"tenant": auth.tenant, "role": auth.role, "agent_id": auth.agent_id, "member_id": auth.member_id, "team_id": auth.team_id}
-    out = mcp_tools.observe_text(info, body.text, body.source, body.dry_run, body.scope)
-    if not out.get("success") and "scope" in out.get("error", "").lower():
-        raise HTTPException(status_code=400, detail={"error": {"code": "BAD_REQUEST", "message": out.get("error")}})
-    if out.get("success") and not body.dry_run:
+    req_id = getattr(request.state, "request_id", None)
+    out = mcp_tools.observe_text(info, body.text, body.source, body.dry_run, body.scope, request_id=req_id)
+    if not out.get("success"):
+        raise HTTPException(status_code=422, detail={"error": {"code": ErrorCode.VALIDATION.value, "message": out.get("error") or "Invalid observe payload."}})
+    if not body.dry_run:
         first = (out.get("facts") or [{}])[0].get("text") or f"text from {body.source}"
         record_event(info, "observe", first)
     return out
@@ -58,6 +69,9 @@ def semantic_check(query: str = Query("how long can shoppers get their money bac
             out["falkordb_top"] = fal
             out["agrees"] = bool(fal) and bool(out["api_top"]) and fal[0]["id"] in [a["id"] for a in out["api_top"][:3]]
         except Exception as e:
+            if e.__class__.__module__.split(".")[0] in ("redis", "falkordb"):
+                raise
+            logger.warning("semantic_check vector index query failed for tenant %s: %s", auth.tenant, e)
             out["falkordb_error"] = f"{type(e).__name__}: {e}"[:200]
     return out
 

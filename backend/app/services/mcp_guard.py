@@ -3,6 +3,7 @@ What every MCP tool shares: who is calling (header or argument token), the rate 
 """
 import contextvars
 import json
+import logging
 import os
 import time
 from typing import Any, Dict, Optional, Sequence
@@ -15,6 +16,8 @@ from app.services import workspace
 from app.services.context_pack import estimate_tokens
 from app.services.event_bus import event_bus
 from app.services.access import audit_scopes
+
+logger = logging.getLogger("quorum.mcp")
 
 
 def emit(tenant: str, nodes: Sequence[GraphNode] = (), edges: Sequence[GraphEdge] = ()) -> None:
@@ -157,12 +160,13 @@ def guarded(fn):
         except FalkorUnavailable as e:
             raise RuntimeError(f"FALKORDB_UNAVAILABLE: {e.reason}. Start FalkorDB (docker compose up -d falkordb) and retry.")
         except Exception as e:
-            out = {"error": str(e)[:300], "success": False}
+            logger.exception("Unhandled exception in MCP tool %s", fn.__name__)
+            out = {"error": f"{type(e).__name__}: {e}"[:300], "success": False}
             try:
                 if "bound_args" in locals() and "t0" in locals():
                     _record(fn.__name__, bound_args, out, (time.time() - t0) * 1000)
-            except Exception:
-                pass
+            except Exception as rec_exc:
+                logger.warning("Failed recording error call for %s: %s", fn.__name__, rec_exc)
             return out
         finally:
             _header_token.reset(reset)

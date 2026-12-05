@@ -299,22 +299,39 @@ export class GraphAdapter {
     this.pendingEdges = {};
     const pos = layoutAll(nodes, edges);
     const sel = this.cy.$(':selected').map((n) => n.id());
+    const prevPan = fit ? null : { ...this.cy.pan() };
+    const prevZoom = fit ? null : this.cy.zoom();
+    const seenNodes = new Set<string>();
+    const uniqueNodes: GraphNode[] = [];
+    for (const n of nodes) {
+      if (!seenNodes.has(n.id)) {
+        seenNodes.add(n.id);
+        uniqueNodes.push(n);
+      }
+    }
+    const seenEdges = new Set<string>();
+    const uniqueEdges: GraphEdge[] = [];
+    for (const e of edges) {
+      if (!seenEdges.has(e.id) && seenNodes.has(e.source) && seenNodes.has(e.target)) {
+        seenEdges.add(e.id);
+        uniqueEdges.push(e);
+      }
+    }
     const statusMap = new Map<string, string>();
-    for (const n of nodes) statusMap.set(n.id, n.status);
+    for (const n of uniqueNodes) statusMap.set(n.id, n.status);
     this.cy.batch(() => {
       this.cy.elements().remove();
-      this.cy.add(nodes.map((n) => ({ group: 'nodes' as const, data: toData(n), position: pos[n.id] ?? { x: 0, y: 0 } })));
-      const ids = new Set(nodes.map((n) => n.id));
-      this.cy.add(
-        edges
-          .filter((e) => ids.has(e.source) && ids.has(e.target))
-          .map((e) => ({ group: 'edges' as const, data: this.edgeData(e, undefined, statusMap) })),
-      );
+      this.cy.add(uniqueNodes.map((n) => ({ group: 'nodes' as const, data: toData(n), position: pos[n.id] ?? { x: 0, y: 0 } })));
+      this.cy.add(uniqueEdges.map((e) => ({ group: 'edges' as const, data: this.edgeData(e, undefined, statusMap) })));
     });
     sel.forEach((id) => this.cy.getElementById(id).select());
     this.applyCollapse();
     this.applySearch();
     if (fit) this.fit(false);
+    else if (prevPan && prevZoom !== null) {
+      this.cy.zoom(prevZoom);
+      this.cy.pan(prevPan);
+    }
   }
 
   private edgeData(e: GraphEdge, nodes?: GraphNode[], statusMap?: Map<string, string>) {

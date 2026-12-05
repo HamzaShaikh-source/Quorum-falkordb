@@ -7,7 +7,7 @@ import { Icon } from '../components/Icon';
 import { Measured } from '../components/Measured';
 import { RetrievalQuality } from '../components/RetrievalQuality';
 import { MindMap } from '../components/MindMap';
-import { useCountUp } from '../components/ui';
+import { ErrorState, useCountUp } from '../components/ui';
 import { buildMap, pack, savings } from '../context/packer';
 import { synthGraph } from '../context/synth';
 import { fmt, pct } from '../context/tokens';
@@ -140,6 +140,7 @@ export function Context() {
       </section>
       {source !== 'live' && <p className="ctx-note">Sample memories are generated in your browser from a fixed seed. They are synthetic, shaped like the real graph, and clearly not your data.</p>}
       {small && <p className="ctx-note">The live graph only has {live.nodes.length} nodes, so there is little to save yet. Pick a larger sample to see how it scales.</p>}
+      {server && preview.isError && <ErrorState error={preview.error} onRetry={() => void preview.refetch()} />}
 
       <div className="ctx-hero">
         <section className="card ctx-big" aria-label="Savings">

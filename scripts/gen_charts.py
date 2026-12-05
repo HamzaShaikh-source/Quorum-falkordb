@@ -21,7 +21,11 @@ MONO = "ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Consolas, monospa
 
 
 def load(name: str) -> Dict[str, Any]:
-    return json.loads((ROOT / "bench" / name).read_text(encoding="utf8"))
+    path = ROOT / "bench" / name
+    try:
+        return json.loads(path.read_text(encoding="utf8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise SystemExit(f"Failed to read benchmark file {path}: {exc}") from exc
 
 
 def svg(width: int, height: int, title: str, desc: str, body: List[str]) -> str:

@@ -170,7 +170,8 @@
       "properties": {
         "action_id": { "type": "string" },
         "status": { "$ref": "#/$defs/CompensationStatus" },
-        "attempts": { "type": "integer", "minimum": 0 }
+        "attempts": { "type": "integer", "minimum": 0 },
+        "last_error": { "type": "string" }
       }
     },
     "handoff_claimed": {

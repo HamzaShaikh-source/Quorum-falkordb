@@ -52,7 +52,7 @@ export function AgentStrip({ rows = 5 }: { rows?: number }) {
         ))}
       </ul>
       {loading && <p className="muted">Loading what your agents are doing…</p>}
-      {failed && <p className="bad-text">Could not load agent activity from the backend.</p>}
+      {failed && <p className="bad-text" role="alert">Could not load agent activity from the backend.</p>}
       {feed.length ? (
         <ol className="as-feed">
           {feed.slice(0, Math.max(0, rows)).map((r) => (

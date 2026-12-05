@@ -41,6 +41,7 @@ class CompensationUpdatedData(BaseModel):
     action_id: str
     status: CompensationStatus
     attempts: int = Field(default=0, ge=0)
+    last_error: Optional[str] = None
 
 
 class HandoffClaimedData(BaseModel):

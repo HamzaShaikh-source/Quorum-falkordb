@@ -520,9 +520,15 @@ def peer_retrieve(peer: str, query: str, k: int = 3, token: str = "") -> Dict[st
     denied = _need_admin(auth, "query a connected hub")
     if denied:
         return denied
+    if not isinstance(query, str) or not query.strip():
+        return {"error": "query must be a non-empty string.", "success": False}
     store = get_graph_store(auth["tenant"])
     try:
-        r = fed.peer_post(store, peer, "/api/context/retrieve", {"query": query, "k": max(1, min(int(k or 3), 10)), "format": "compact"})
+        k_val = max(1, min(int(k or 3), 10))
+    except (TypeError, ValueError):
+        return {"error": "k must be an integer.", "success": False}
+    try:
+        r = fed.peer_post(store, peer, "/api/context/retrieve", {"query": query.strip()[:2000], "k": k_val, "format": "compact"})
     except fed.FedError as e:
         return _fail(e)
     packed = r.get("packed") or ""

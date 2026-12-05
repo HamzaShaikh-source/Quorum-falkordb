@@ -114,7 +114,8 @@ class QuorumGateService:
 
     @staticmethod
     def _wording(fact: GraphNode) -> str:
-        return re.sub(r"[^a-z0-9]+", " ", (fact.quote or fact.text or "").lower()).strip()
+        text = (fact.quote or fact.text or "").lower()
+        return re.sub(r"[^\w]+", " ", text, flags=re.UNICODE).replace("_", " ").strip()
 
     @staticmethod
     def _lineage(store, fact: GraphNode) -> set:
@@ -138,7 +139,12 @@ class QuorumGateService:
 
         node = store.nodes.get(fact.source_ref) if (store is not None and fact.source_ref) else None
         url = (getattr(getattr(node, "source", None), "url", None) or getattr(getattr(fact, "source", None), "url", None) or "")
-        return (urlparse(url).hostname or "").lower()
+        if not url:
+            return ""
+        try:
+            return (urlparse(url).hostname or "").lower()
+        except ValueError:
+            return ""
 
     @classmethod
     def independent(cls, a: GraphNode, b: GraphNode, store=None) -> bool:

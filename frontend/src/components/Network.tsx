@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { API_MODE } from '../api/client';
 import { useStore } from '../state/store';
 import { connectTo, getInbox, getPeers, respondRequest } from '../workspace/server';
+import { ErrorState, friendlyError } from './ui';
 import { levelName } from '../workspace/roles';
 import './network.css';
 
@@ -26,7 +27,7 @@ export function Network() {
       toast(`Request sent to ${name}. Their admin has been notified.`, 'good');
       refresh();
     },
-    onError: (e: Error) => toast(e.message, 'bad'),
+    onError: (e: unknown) => toast(friendlyError(e), 'bad'),
   });
   const answer = useMutation({
     mutationFn: (a: { id: string; approve: boolean; role: string }) => respondRequest(a.id, a.approve, a.role),
@@ -34,7 +35,7 @@ export function Network() {
       toast(a.approve ? 'Approved. They receive their access automatically.' : 'Declined.', a.approve ? 'good' : 'info');
       refresh();
     },
-    onError: (e: Error) => toast(e.message, 'bad'),
+    onError: (e: unknown) => toast(friendlyError(e), 'bad'),
   });
   if (API_MODE !== 'live') return null;
   const waiting = (inbox.data?.requests ?? []).filter((r) => r.status === 'pending');
@@ -53,7 +54,8 @@ export function Network() {
 
       <div className="nw-block" aria-live="polite">
         <h3>Waiting for your approval {waiting.length > 0 && <span className="nw-badge">{waiting.length}</span>}</h3>
-        {waiting.length === 0 ? (
+        {inbox.isError && <ErrorState error={inbox.error} onRetry={() => void inbox.refetch()} />}
+        {waiting.length === 0 && !inbox.isError ? (
           <p className="muted">Nobody is asking to join you right now.</p>
         ) : (
           <ul className="nw-list">
@@ -87,7 +89,8 @@ export function Network() {
 
       <div className="nw-block">
         <h3>Visible on this network</h3>
-        {seen.length === 0 ? (
+        {peers.isError && <ErrorState error={peers.error} onRetry={() => void peers.refetch()} />}
+        {seen.length === 0 && !peers.isError ? (
           <p className="muted">No other hub is visible yet. They need Quorum running with the beacon (setup does this) on the same Wi-Fi or LAN.</p>
         ) : (
           <ul className="nw-list">

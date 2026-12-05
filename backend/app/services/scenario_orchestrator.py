@@ -1,9 +1,11 @@
+import logging
 import time
 import threading
 import uuid
 from collections import defaultdict
 from typing import Dict, Any, Optional
 from fastapi import HTTPException
+
 from app.graph.queries import get_graph_store
 from app.models.common import (
     Status,
@@ -27,6 +29,8 @@ from app.services.auditor import auditor_service
 from app.services.saga import saga_worker
 from app.services.helpdesk import helpdesk_service, MockHelpdeskService
 from agents.procedures import procedure_registry
+
+logger = logging.getLogger("quorum.scenario_orchestrator")
 
 _tenant_reset_locks: Dict[str, threading.RLock] = defaultdict(threading.RLock)
 _tenant_reset_locks_guard = threading.Lock()
@@ -275,8 +279,13 @@ class ScenarioOrchestrator:
                 try:
                     action_executor.execute(store, act_id, tenant=tenant, request_id=request_id)
                     executed_actions.append(act_id)
-                except Exception:
-                    pass
+                except HTTPException as exc:
+                    logger.warning("Scenario run_agents execution HTTP %s on %s: %s", exc.status_code, act_id, exc.detail)
+                    if exc.status_code >= 500:
+                        raise
+                except Exception as exc:
+                    logger.warning("Scenario run_agents execution failed on %s: %s", act_id, exc)
+                    raise
 
         # 3. Comms Agent: executed irreversible customer email before audit
         email_node = GraphNode(
@@ -347,15 +356,22 @@ class ScenarioOrchestrator:
         refused = False
         try:
             action_executor.execute(store, "act_refund_3", tenant=tenant, request_id=request_id)
-        except Exception:
-            refused = True
+        except HTTPException as exc:
+            if exc.status_code == 409:
+                refused = True
+            elif exc.status_code == 404:
+                refused = False
+            else:
+                logger.warning("Scenario audit execute returned HTTP %s instead of 409 guard refusal: %s", exc.status_code, exc.detail)
+                raise
 
         # 4. Adaptive learning: procedure rank adjusts
         procedure_registry.record_outcome("proc_refund_standard", success=False)
 
         # Invariant check
         invariants = store.check_invariants()
-        event_bus.publish(tenant, "invariant_status", {"ok": invariants["ok"], "violations": 0}, request_id=request_id)
+        violations = sum(1 for c in invariants.get("checks", []) if not c.get("ok"))
+        event_bus.publish(tenant, "invariant_status", {"ok": invariants["ok"], "violations": violations}, request_id=request_id)
 
         return {
             "status": "audited",
@@ -423,17 +439,18 @@ class ScenarioOrchestrator:
         store.add_edge(e_supersedes, request_id=request_id)
 
         # Mark old fact as SUPERSEDED and flag dependent decisions as stale
-        old_fact = store.nodes.get("fact_30d")
-        if old_fact:
-            old_fact.status = Status.SUPERSEDED
-            old_fact.valid_to = now_ms
-            event_bus.publish(tenant, "status_changed", {"id": "fact_30d", "status": Status.SUPERSEDED.value}, request_id=request_id)
+        with store._lock:
+            old_fact = store.nodes.get("fact_30d")
+            if old_fact:
+                old_fact.status = Status.SUPERSEDED
+                old_fact.valid_to = now_ms
+                event_bus.publish(tenant, "status_changed", {"id": "fact_30d", "status": Status.SUPERSEDED.value}, request_id=request_id)
 
-        for n in store.nodes.values():
-            if n.kind == NodeKind.CONCLUSION:
-                n.stale = True
+            for n in store.nodes.values():
+                if n.kind == NodeKind.CONCLUSION:
+                    n.stale = True
 
-        store.bump_epoch(request_id)
+            store.bump_epoch(request_id)
         event_bus.publish(tenant, "node_added", {"node": src_v4.model_dump()}, request_id=request_id)
         event_bus.publish(tenant, "node_added", {"node": fact_45d.model_dump()}, request_id=request_id)
         event_bus.publish(tenant, "edge_added", {"edge": e_src.model_dump()}, request_id=request_id)

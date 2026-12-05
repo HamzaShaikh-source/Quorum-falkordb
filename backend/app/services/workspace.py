@@ -110,7 +110,7 @@ def public_view(store) -> Dict[str, Any]:
                     "tokens_saved": saved.get(m["id"], 0),
                 }
             )
-        plan = PLANS[ws["plan"]]
+        plan = PLANS.get(ws.get("plan", ""), PLANS["team"])
         return {
             "org": ws["org"],
             "plan": ws["plan"],
@@ -183,31 +183,39 @@ def set_hub(store, hub: str) -> None:
         _ws(store)["hub"] = hub
 
 
+def _parse_seats(seats: Any) -> int:
+    try:
+        n = int(seats)
+    except (TypeError, ValueError) as exc:
+        raise WorkspaceError("VALIDATION", "Seats must be an integer between 1 and 200.") from exc
+    if not 1 <= n <= 200:
+        raise WorkspaceError("VALIDATION", "Seats must be between 1 and 200.")
+    return n
+
+
 def add_team(store, name: str, seats: int) -> Dict[str, Any]:
     n = _clean_name(name, "team")
-    if not 1 <= int(seats) <= 200:
-        raise WorkspaceError("VALIDATION", "Seats must be between 1 and 200.")
+    seat_count = _parse_seats(seats)
     with store._lock:
         ws = _ws(store)
         if any(t["name"].lower() == n.lower() for t in ws["teams"]):
             raise WorkspaceError("CONFLICT", "A team with that name already exists.", 409)
-        p = PLANS[ws["plan"]]
+        p = PLANS.get(ws.get("plan", ""), PLANS["team"])
         if len(ws["teams"]) >= p["teams"]:
             raise WorkspaceError("CONFLICT", f"The {p['label']} plan allows {p['teams']} teams.", 409)
-        t = {"id": _uid("team"), "name": n, "seats": int(seats)}
+        t = {"id": _uid("team"), "name": n, "seats": seat_count}
         ws["teams"].append(t)
         return dict(t)
 
 
 def set_seats(store, team_id: str, seats: int) -> Dict[str, Any]:
-    if not 1 <= int(seats) <= 200:
-        raise WorkspaceError("VALIDATION", "Seats must be between 1 and 200.")
+    seat_count = _parse_seats(seats)
     with store._lock:
         t = _team(store, team_id)
         used = sum(1 for m in _ws(store)["members"] if m["team_id"] == team_id)
-        if int(seats) < used:
+        if seat_count < used:
             raise WorkspaceError("CONFLICT", f"{t['name']} has {used} members, so it needs at least {used} seats.", 409)
-        t["seats"] = int(seats)
+        t["seats"] = seat_count
         return dict(t)
 
 
@@ -246,7 +254,7 @@ def add_member(store, name: str, role: str, team_id: str, client: str, device: s
     with store._lock:
         ws = _ws(store)
         t = _team(store, team_id)
-        p = PLANS[ws["plan"]]
+        p = PLANS.get(ws.get("plan", ""), PLANS["team"])
         if len(ws["members"]) >= p["seats"]:
             raise WorkspaceError("CONFLICT", f"All {p['seats']} seats on the {p['label']} plan are used. Upgrade the plan or remove a member.", 409)
         if sum(1 for m in ws["members"] if m["team_id"] == team_id) >= t["seats"]:

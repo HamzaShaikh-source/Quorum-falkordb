@@ -1,10 +1,11 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import type { CorrectionNotice } from '../api/schemas';
 import { approveCorrection } from '../state/endpoints';
 import { queryClient } from '../state/queries';
 import { useStore } from '../state/store';
 import { Icon } from './Icon';
+import { friendlyError } from './ui';
 
 interface DamageControlModalProps {
   notice: CorrectionNotice;
@@ -13,13 +14,27 @@ interface DamageControlModalProps {
 
 export function DamageControlModal({ notice, onClose }: DamageControlModalProps) {
   const pushToast = useStore((s) => s.pushToast);
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const prev = document.activeElement as HTMLElement | null;
+    dialogRef.current?.querySelector<HTMLElement>('button, [tabindex]:not([tabindex="-1"])')?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
         onClose();
+      } else if (e.key === 'Tab' && dialogRef.current) {
+        const focusable = [...dialogRef.current.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')];
+        if (!focusable.length) return;
+        const first = focusable[0]!;
+        const last = focusable[focusable.length - 1]!;
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener('keydown', onKey, true);
@@ -38,7 +53,7 @@ export function DamageControlModal({ notice, onClose }: DamageControlModalProps)
       void queryClient.invalidateQueries({ queryKey: ['graph'] });
     },
     onError: (err) => {
-      pushToast(`Failed to approve correction: ${err instanceof Error ? err.message : 'Unknown error'}`);
+      pushToast(`Failed to approve correction: ${friendlyError(err)}`, 'bad');
     },
   });
 
@@ -50,6 +65,7 @@ export function DamageControlModal({ notice, onClose }: DamageControlModalProps)
   return (
     <div className="modal-back" onClick={onClose}>
       <div
+        ref={dialogRef}
         className="modal damage-control-modal"
         role="dialog"
         aria-modal="true"

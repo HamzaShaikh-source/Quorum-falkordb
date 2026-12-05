@@ -1,6 +1,6 @@
 import time
 from typing import List
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from app.auth import get_auth_context, AuthContext, require_role
 from app.models.handoffs import Handoff, ReviewRequest, ReviewDecision
 from app.models.common import ErrorCode, HandoffStatus, HandoffKind, Status
@@ -23,9 +23,11 @@ def list_handoffs(auth: AuthContext = Depends(get_auth_context)):
 @router.post("/handoffs/{handoff_id}/claim", response_model=Handoff)
 def claim_handoff(
     handoff_id: str,
+    request: Request,
     auth: AuthContext = Depends(get_auth_context),
 ):
     store = get_graph_store(auth.tenant)
+    req_id = getattr(request.state, "request_id", None)
     with store.handoff_lock:
         target = next((h for h in store.handoffs if h.id == handoff_id), None)
         if not target or not handoff_visible(store, viewer_for(store, auth.member_id), target):
@@ -44,6 +46,12 @@ def claim_handoff(
                         "message": f"Agents may only claim TASK handoffs. Handoff '{handoff_id}' is kind '{target.kind.value}'.",
                     }
                 },
+            )
+
+        if target.status == HandoffStatus.COMPLETED:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"error": {"code": ErrorCode.CONFLICT.value, "message": f"Handoff '{handoff_id}' is already COMPLETED."}},
             )
 
         now_ms = int(time.time() * 1000)
@@ -73,39 +81,50 @@ def claim_handoff(
                 },
             )
 
+        prev = (target.status, target.claimed_by, target.claimed_at, target.lease_until)
         claimer = auth.agent_id or auth.role
         target.status = HandoffStatus.IN_PROGRESS
         target.claimed_by = claimer
         target.claimed_at = now_ms
         target.lease_until = now_ms + 60000
+        try:
+            store.commit(req_id)
+        except BaseException:
+            target.status, target.claimed_by, target.claimed_at, target.lease_until = prev
+            raise
 
-        event_bus.publish(
-            auth.tenant,
-            "handoff_claimed",
-            {
-                "handoff_id": target.id,
-                "winner": claimer,
-                "losers": ["agent_refunder"] if claimer != "agent_refunder" else ["agent_analyst"],
-                "lease_until": target.lease_until,
-            },
-        )
-        event_bus.publish(
-            auth.tenant,
-            "handoff_updated",
-            {"handoff": target.model_dump()},
-        )
+    event_bus.publish(
+        auth.tenant,
+        "handoff_claimed",
+        {
+            "handoff_id": target.id,
+            "winner": claimer,
+            "losers": [],
+            "lease_until": target.lease_until,
+        },
+        request_id=req_id,
+    )
+    event_bus.publish(
+        auth.tenant,
+        "handoff_updated",
+        {"handoff": target.model_dump()},
+        request_id=req_id,
+    )
 
-        return target
+    return target
 
 
 @router.post("/handoffs/{handoff_id}/review", response_model=Handoff)
 def review_handoff(
     handoff_id: str,
     body: ReviewRequest,
+    request: Request,
     auth: AuthContext = Depends(require_role(["human"])),
 ):
     store = get_graph_store(auth.tenant)
+    req_id = getattr(request.state, "request_id", None)
     approved_notice = None
+    pending_node_events: list[dict] = []
     with store._lock:
         with store.handoff_lock:
             target = next((h for h in store.handoffs if h.id == handoff_id), None)
@@ -140,26 +159,31 @@ def review_handoff(
                         notice["status"] = "APPROVED_PENDING_DELIVERY"
                         action_node.correction_notice = notice
                         approved_notice = (action_node.id, notice)
-                    event_bus.publish(auth.tenant, "node_updated", {"node": action_node.model_dump()})
+                    pending_node_events.append({"node": action_node.model_dump()})
                 if target.correction_notice:
                     target.correction_notice["status"] = "APPROVED_PENDING_DELIVERY"
 
                 alert_node = store.nodes.get(f"alert_retraction_{target.context_root_id}")
                 if alert_node:
                     alert_node.label = f"Retraction approved, delivery pending: {target.context_root_id}"[:120]
-                    event_bus.publish(auth.tenant, "node_updated", {"node": alert_node.model_dump()})
+                    pending_node_events.append({"node": alert_node.model_dump()})
 
-        store.commit()
+        store.commit(req_id)
+
+    for ev_data in pending_node_events:
+        event_bus.publish(auth.tenant, "node_updated", ev_data, request_id=req_id)
+    event_bus.publish(
+        auth.tenant,
+        "handoff_updated",
+        {"handoff": target.model_dump()},
+        request_id=req_id,
+    )
+    if approved_notice is not None:
         event_bus.publish(
             auth.tenant,
-            "handoff_updated",
-            {"handoff": target.model_dump()},
+            "correction_approved",
+            {"action_id": approved_notice[0], "status": "APPROVED_PENDING_DELIVERY", "notice": approved_notice[1]},
+            request_id=req_id,
         )
-        if approved_notice is not None:
-            event_bus.publish(
-                auth.tenant,
-                "correction_approved",
-                {"action_id": approved_notice[0], "status": "APPROVED_PENDING_DELIVERY", "notice": approved_notice[1]},
-            )
 
-        return target
+    return target

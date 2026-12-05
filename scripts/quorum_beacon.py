@@ -105,7 +105,9 @@ def _call(method: str, url: str, token: str = "", body: Optional[dict] = None, t
             return r.status, json.loads(r.read().decode("utf8") or "null")
     except urllib.error.HTTPError as e:
         return e.code, None
-    except (urllib.error.URLError, OSError, ValueError):
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        if os.getenv("QUORUM_BEACON_VERBOSE"):
+            print(f"beacon: {method} {url} failed: {type(e).__name__}: {e}", file=sys.stderr)
         return 0, None
 
 

@@ -95,26 +95,27 @@ def announce_work(target: str, intent: str = "", token: str = "", minutes: int =
         if done:
             notes[:] = [n for n in notes if not (n["who"] == me and _related(n["target"], tgt) and n["target"] == tgt)]
             return {"success": True, "released": target, "text": f"Released {target}.", "tokens": 8}
-        others = [n for n in notes if n["who"] != me and _related(n["target"], tgt)]
+        others: list[tuple[dict, tuple[str, int] | None]] = [
+            (n, None) for n in notes if n["who"] != me and _related(n["target"], tgt)
+        ]
+        other_notes = {id(n) for n, _ in others}
         graph = {}
-        rest = [n for n in notes if n["who"] != me and n not in others]
+        rest = [n for n in notes if n["who"] != me and id(n) not in other_notes]
         if rest and any(n["target"] in {i.lower() for i in store.nodes} for n in rest):
             graph = _graph_neighbors(store, tgt)
         for n in rest:
             if n["target"] in graph:
-                n["_rel"] = graph[n["target"]]
-                others.append(n)
+                others.append((n, graph[n["target"]]))
         notes[:] = [n for n in notes if not (n["who"] == me and n["target"] == tgt)]
         notes.append({"who": me, "name": name, "target": tgt, "raw": target.strip()[:200], "intent": (intent or "").strip()[:200], "ts": now, "ttl": ttl})
         del notes[: max(0, len(notes) - MAX_NOTES_PER_TENANT)]
+        others_snap = [(dict(n), rel) for n, rel in others]
     conflicts = []
-    for n in sorted(others, key=lambda x: -x["ts"]):
+    for n, rel in sorted(others_snap, key=lambda x: -x[0]["ts"]):
         c = {"agent": n["name"], "target": n["raw"], "intent": n["intent"], "minutes_ago": round((now - n["ts"]) / 60, 1), "same_target": n["target"] == tgt}
-        if "_rel" in n:
-            c["relation"], c["hops"] = n["_rel"]
+        if rel is not None:
+            c["relation"], c["hops"] = rel
         conflicts.append(c)
-    for n in others:
-        n.pop("_rel", None)
     if conflicts:
         c = conflicts[0]
         what = "the same work" if c["same_target"] else (f"{c['target']}, {c['hops']} hop(s) {c['relation']} of yours" if "relation" in c else c["target"])
@@ -134,8 +135,15 @@ def recall_as_of(query: str, token: str = "", as_of: Optional[int] = None, minut
     viewer = _viewer(auth, store)
     if as_of is None and minutes_ago is None:
         return {"error": "Give as_of (milliseconds) or minutes_ago.", "success": False}
-    t = int(as_of) if as_of is not None else int(time.time() * 1000 - float(minutes_ago or 0) * 60_000)
-    k = max(1, min(int(k or 5), 20))
+    try:
+        t = int(as_of) if as_of is not None else int(time.time() * 1000 - float(minutes_ago or 0) * 60_000)
+        k = max(1, min(int(k or 5), 20))
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValueError(f"Invalid recall_as_of parameters: {exc}") from exc
+    try:
+        ts_label = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t / 1000))
+    except (OSError, OverflowError, ValueError):
+        ts_label = f"timestamp {t}ms"
     with store._lock:
         then = [n for n in store.get_as_of(t) if n.kind == NodeKind.FACT and viewer.can_see(n)]
         idf = cp.idf_weights(then)
@@ -150,7 +158,7 @@ def recall_as_of(query: str, token: str = "", as_of: Optional[int] = None, minut
                 since = "still believed"
             out.append({"id": n.id, "key": n.key, "value": n.value, "text": n.text, "quote": n.quote, "now": since})
     lines = [f"- {o['id']}: {o['text']} [{o['now']}]" for o in out]
-    text = (f"Believed at {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(t / 1000))} ({len(out)} match(es)):\n" + "\n".join(lines)) if out else "Nothing relevant was believed at that time."
+    text = (f"Believed at {ts_label} ({len(out)} match(es)):\n" + "\n".join(lines)) if out else "Nothing relevant was believed at that time."
     return {"success": True, "as_of": t, "outcome": "ANSWERED" if out else "NOT_IN_MEMORY", "facts": out, "text": text, "tokens": estimate_tokens(text)}
 
 

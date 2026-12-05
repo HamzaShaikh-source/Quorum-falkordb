@@ -712,7 +712,7 @@ if __name__ == "__main__":
     bench_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "bench"))
     os.makedirs(bench_dir, exist_ok=True)
     out_path = os.path.join(bench_dir, "t03_5_brain_ask_stress_results.json")
-    with open(out_path, "w") as f:
+    with open(out_path, "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2)
     print(f"\n[Artifact Saved] Benchmark results written to {out_path}")
     print("\n>>> ALL 5 T03-5 STRESS TESTS COMPLETED SUCCESSFULLY! <<<")

@@ -4,12 +4,15 @@ FalkorDB connection and health.
 Quorum's system of record is FalkorDB. When it is not reachable the API refuses to serve (HTTP 503,
 code FALKORDB_UNAVAILABLE) and says exactly what to do about it. Nothing quietly falls back to memory.
 """
+import logging
 import threading
 import time
-from typing import Any, Dict
-from urllib.parse import urlparse
+from typing import Any, Dict, Optional
+from urllib.parse import ParseResult, urlparse
 
 from app.config import settings
+
+logger = logging.getLogger("quorum.db")
 
 SETUP_STEPS = [
     "Start FalkorDB: docker compose up -d falkordb",
@@ -35,10 +38,23 @@ _health: Dict[str, Any] = {"checked_at": 0.0, "up": False, "error": "not checked
 HEALTH_TTL_S = 1.0
 
 
+def _safe_parse(url: str) -> tuple[Optional[ParseResult], str, int]:
+    u = urlparse(url)
+    host = u.hostname or "localhost"
+    try:
+        port = u.port or 6379
+    except ValueError as exc:
+        raise FalkorUnavailable(f"Invalid port in QUORUM_FALKORDB_URL: {exc}") from exc
+    return u, host, port
+
+
 def redacted_url() -> str:
     u = urlparse(settings.FALKORDB_URL)
     host = u.hostname or "localhost"
-    port = u.port or 6379
+    try:
+        port = u.port or 6379
+    except ValueError:
+        port = 6379
     return f"{u.scheme or 'redis'}://{host}:{port}"
 
 
@@ -51,17 +67,17 @@ def get_client():
                 from falkordb import FalkorDB
             except Exception as e:  # pragma: no cover - dependency problem, not a runtime one
                 raise FalkorUnavailable(f"The falkordb Python package is not installed ({e}). Run: pip install -r backend/requirements.txt")
-            u = urlparse(settings.FALKORDB_URL)
+            u, host, port = _safe_parse(settings.FALKORDB_URL)
             try:
                 from redis.backoff import NoBackoff
                 from redis.retry import Retry
 
                 _client = FalkorDB(
-                    host=u.hostname or "localhost",
-                    port=u.port or 6379,
-                    username=u.username,
-                    password=u.password,
-                    ssl=(u.scheme == "rediss"),
+                    host=host,
+                    port=port,
+                    username=u.username if u else None,
+                    password=u.password if u else None,
+                    ssl=(u.scheme == "rediss") if u else False,
                     socket_connect_timeout=1,
                     socket_timeout=4,
                     retry=Retry(NoBackoff(), 0),  # fail fast: a down database must be reported in a second, not after backoff
@@ -95,14 +111,14 @@ def check_health(force: bool = False) -> Dict[str, Any]:
         from redis.backoff import NoBackoff
         from redis.retry import Retry
 
-        u = urlparse(settings.FALKORDB_URL)
+        u, host, port = _safe_parse(settings.FALKORDB_URL)
         # A throwaway connection with tight timeouts, so a dead database is answered in about a second.
         conn = redis.Redis(
-            host=u.hostname or "localhost",
-            port=u.port or 6379,
-            username=u.username,
-            password=u.password,
-            ssl=(u.scheme == "rediss"),
+            host=host,
+            port=port,
+            username=u.username if u else None,
+            password=u.password if u else None,
+            ssl=(u.scheme == "rediss") if u else False,
             socket_connect_timeout=1,
             socket_timeout=2,
             retry=Retry(NoBackoff(), 0),
@@ -114,15 +130,18 @@ def check_health(force: bool = False) -> Dict[str, Any]:
         names = [n.decode() if isinstance(n, bytes) else str(n) for n in names]
         if "graph" not in names:
             result["error"] = "Redis is running but the FalkorDB graph module is not loaded. Use the falkordb/falkordb image."
+            logger.warning("FalkorDB health check failed: %s", result["error"])
         else:
             result["up"] = True
             info = conn.info("server")
             result["version"] = info.get("redis_version")
     except FalkorUnavailable as e:
         result["error"] = e.reason
+        logger.warning("FalkorDB unavailable: %s", e.reason)
     except Exception as e:
         reset_client()
         result["error"] = f"Cannot reach FalkorDB at {redacted_url()}: {type(e).__name__}: {e}"[:300]
+        logger.warning("FalkorDB health check error: %s", result["error"])
     finally:
         if conn is not None:
             try:
@@ -150,9 +169,22 @@ def graph_for(tenant: str):
 
 
 def health_payload() -> Dict[str, Any]:
+    if settings.PERSISTENCE == "memory":
+        return {
+            "status": "ok",
+            "persistence": settings.PERSISTENCE,
+            "falkordb": {
+                "up": False,
+                "url": redacted_url(),
+                "latency_ms": None,
+                "version": None,
+                "error": None,
+            },
+            "steps": [],
+        }
     h = check_health(force=True)
     return {
-        "status": "ok" if (h["up"] or settings.PERSISTENCE == "memory") else "blocked",
+        "status": "ok" if h["up"] else "blocked",
         "persistence": settings.PERSISTENCE,
         "falkordb": {
             "up": h["up"],

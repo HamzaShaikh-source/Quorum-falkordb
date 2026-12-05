@@ -273,9 +273,17 @@ def vectors_for(nodes: Iterable) -> Dict[str, np.ndarray]:
                 vecs = []
                 for i in range(0, len(texts), 64):
                     vecs += _openai.embed(texts[i : i + 64])
-            except Exception:
+                from app.observability import clear_issue
+                clear_issue("embeddings")
+            except Exception as exc:
+                import logging
+                from app.observability import report_issue
+
                 _provider_failed_at = time.time()
                 degraded = True
+                msg = f"Embedding provider '{prov}' failed ({type(exc).__name__}: {exc}); falling back to local vectors."[:200]
+                logging.getLogger("quorum.embeddings").warning(msg)
+                report_issue("embeddings", msg)
                 vecs = [local_vector(t) for t in texts]  # degrade to the local vectors rather than fail a retrieval
         else:
             degraded = prov != "local"
@@ -314,9 +322,18 @@ def query_vector(q: str) -> np.ndarray:
 
     if provider_name() != "local" and time.time() - _provider_failed_at > 30:
         try:
-            return _openai.embed([q])[0]
-        except Exception:
+            vec = _openai.embed([q])[0]
+            from app.observability import clear_issue
+            clear_issue("embeddings")
+            return vec
+        except Exception as exc:
+            import logging
+            from app.observability import report_issue
+
             _provider_failed_at = time.time()
+            msg = f"Embedding query failed ({type(exc).__name__}: {exc}); falling back to local vectors."[:200]
+            logging.getLogger("quorum.embeddings").warning(msg)
+            report_issue("embeddings", msg)
     return local_vector(q)
 
 
@@ -327,6 +344,10 @@ def cosine_scores(query: str, nodes: Sequence) -> Dict[str, float]:
     qv = query_vector(query)
     vecs = vectors_for(nodes)
     valid_nodes = [n for n in nodes if n.id in vecs and vecs[n.id].shape == qv.shape]
+    if not valid_nodes and qv.shape[0] == DIM:
+        # Provider degraded on query while cached nodes used neural dimensions; fall back consistently to local vectors.
+        vecs = {n.id: local_vector(node_text(n)) for n in nodes}
+        valid_nodes = list(nodes)
     if not valid_nodes:
         return {}
     if len(valid_nodes) > 16:

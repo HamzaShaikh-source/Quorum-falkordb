@@ -10,7 +10,7 @@ import { go } from '../landing/hooks';
 import { tools } from '../copy/tools';
 import { rememberFocus } from './focus';
 import { Icon } from './Icon';
-import { Skeleton } from './ui';
+import { friendlyError, Skeleton } from './ui';
 import { fmt } from '../context/tokens';
 import { getTokenStats } from '../workspace/server';
 import { useLive } from '../workspace/live';
@@ -137,17 +137,27 @@ function InvariantLight() {
   );
 }
 
+function readStoredToken(): string {
+  if (typeof window === 'undefined') return 'token_human';
+  try {
+    return (
+      sessionStorage.getItem('quorum:token') ??
+      localStorage.getItem('quorum_token') ??
+      localStorage.getItem('quorum:token') ??
+      'token_human'
+    );
+  } catch {
+    return 'token_human';
+  }
+}
+
 function ActiveSessionPill() {
   const currentRole = useStore((s) => s.role);
   const [switching, setSwitching] = useState(false);
 
-  // Read active token from storage or fall back to default
-  const token =
-    (typeof window !== 'undefined'
-      ? (sessionStorage.getItem('quorum:token') ??
-         localStorage.getItem('quorum_token') ??
-         localStorage.getItem('quorum:token'))
-      : null) ?? 'token_human';
+  if (!demoCredentials()) return null;
+
+  const token = readStoredToken();
 
   // Determine role label, icon, and canonical option value
   let roleLabel = 'Admin';
@@ -177,6 +187,8 @@ function ActiveSessionPill() {
       } else {
         useStore.getState().pushToast(`Failed to switch role: ${res.message}`, 'bad');
       }
+    } catch (e) {
+      useStore.getState().pushToast(`Failed to switch role: ${friendlyError(e)}`, 'bad');
     } finally {
       setSwitching(false);
     }

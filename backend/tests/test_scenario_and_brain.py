@@ -188,8 +188,8 @@ def test_brain_endpoints(client):
     res_who = client.get("/api/who-knows?topic=refunds", headers=headers)
     assert res_who.status_code == 200
     who_list = res_who.json()
-    assert len(who_list) >= 2
-    assert any(w["person"] == "Sarah Chen" for w in who_list)
+    assert len(who_list) >= 1
+    assert any(w["person"] == "Policy owner" and "src_policy_v3" in w["source_ids"] for w in who_list)
 
     # 4. Decision Trace
     # Missing IDs used to return a fabricated canonical trace. Only real decisions are traceable.

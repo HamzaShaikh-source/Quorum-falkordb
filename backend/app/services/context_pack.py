@@ -14,6 +14,7 @@ Every function reports `tokens` (what it returned) and `tokens_baseline` (what a
 same question: full JSON of the best-matching nodes, healthy or not). Token counts are estimates, see estimate_tokens.
 """
 import json
+import logging
 import math
 import re
 from collections import deque
@@ -23,6 +24,8 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from app.models.common import NodeKind, Status
 from app.models.graph import GraphNode
+
+logger = logging.getLogger("quorum.context_pack")
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9À-ɏ]+|\s+|[^\sA-Za-z0-9À-ɏ]")
 _WORD_RE = re.compile(r"^[A-Za-z0-9À-ɏ]+$")
@@ -482,7 +485,8 @@ def find_path(store, a: str, b: str, viewer: Optional[Viewer] = None) -> Dict[st
                 raw_path = [str(x) for x in res.result_set[0][0]]
                 if all(nid in scoped for nid in raw_path):
                     path = raw_path
-        except Exception:
+        except Exception as exc:
+            logger.warning("FalkorDB shortestPath failed, falling back to in-memory BFS: %s", exc)
             path = None
 
     # In-memory BFS fallback

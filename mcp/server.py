@@ -5,6 +5,7 @@
 import sys
 import os
 import asyncio
+import logging
 
 os.environ.setdefault("QUORUM_STANDALONE_MCP", "1")
 backend_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "backend"))
@@ -12,31 +13,29 @@ if backend_path not in sys.path:
     sys.path.insert(0, backend_path)
 
 from mcp.server.mcpserver import MCPServer
+from app.config import settings
+from app.mcp_embed import active_tools
 from app.services import mcp_tools
 
+logger = logging.getLogger("quorum.mcp_standalone")
 mcp_server = MCPServer("quorum")
 
-# Register tools directly on the server instance
-mcp_server.tool()(mcp_tools.guarded(mcp_tools.remember_fact))
-mcp_server.tool()(mcp_tools.guarded(mcp_tools.derive))
-mcp_server.tool()(mcp_tools.guarded(mcp_tools.retrieve_context))
-mcp_server.tool()(mcp_tools.guarded(mcp_tools.stage_action))
-mcp_server.tool()(mcp_tools.guarded(mcp_tools.execute_action))
-mcp_server.tool()(mcp_tools.guarded(mcp_tools.claim_handoff))
-mcp_server.tool()(mcp_tools.guarded(mcp_tools.quarantine))
-mcp_server.tool()(mcp_tools.guarded(mcp_tools.restore))
-mcp_server.tool()(mcp_tools.guarded(mcp_tools.explain_blast_radius))
-mcp_server.tool()(mcp_tools.guarded(mcp_tools.review_handoff))
-mcp_server.tool()(mcp_tools.guarded(mcp_tools.get_map))
-mcp_server.tool()(mcp_tools.guarded(mcp_tools.get_node))
-mcp_server.tool()(mcp_tools.guarded(mcp_tools.find_path))
-mcp_server.tool()(mcp_tools.guarded(mcp_tools.delta))
-mcp_server.tool()(mcp_tools.guarded(mcp_tools.observe))
+for _tool_name in active_tools():
+    _fn = getattr(mcp_tools, _tool_name, None)
+    if _fn is not None:
+        mcp_server.tool()(mcp_tools.guarded(_fn))
 
 
 def main():
     import argparse
     import uvicorn
+
+    if settings.PERSISTENCE == "falkordb":
+        logger.error(
+            "Standalone mcp/server.py cannot run with QUORUM_PERSISTENCE=falkordb. "
+            "Use QUORUM_EMBED_MCP=1 on the API server and connect stdio clients via mcp/bridge.py."
+        )
+        sys.exit(2)
 
     parser = argparse.ArgumentParser(description="Quorum Standalone MCP Server")
     parser.add_argument("--stdio", action="store_true", help="Run in stdio mode")

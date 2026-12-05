@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { shallow } from 'zustand/shallow';
 import { Icon } from '../components/Icon';
+import { ErrorState } from '../components/ui';
 import { copy } from '../copy';
 import { getPreview } from '../state/endpoints';
 import { useStore, visibleGraph } from '../state/store';
@@ -25,6 +26,7 @@ export function GraphCanvas({ active }: { active: boolean }) {
   const [hover, setHover] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [welcomeGone, setWelcomeGone] = useState(false);
+  const [graphError, setGraphError] = useState<unknown>(null);
   const [mini, setMini] = useState<MiniData>({ nodes: [], view: { x: 0, y: 0, w: 1, h: 1 } });
   const miniRaf = useRef(0);
   const lastFilterKey = useRef('');
@@ -53,25 +55,32 @@ export function GraphCanvas({ active }: { active: boolean }) {
 
   useEffect(() => {
     if (!host.current) return;
-    const a = new GraphAdapter(host.current, {
-      onSelect: (id) => useStore.getState().set({ selectedId: id }),
-      onHover: setHover,
-      onContext: (id, x, y) => useStore.getState().set({ ctxMenu: { id, x, y }, selectedId: id }),
-      onViewport: (pan, zoom) => {
-        if (!miniRaf.current) {
-          miniRaf.current = requestAnimationFrame(() => {
-            miniRaf.current = 0;
-            if (adapter.current) setMini(adapter.current.mini());
+    let a: GraphAdapter;
+    try {
+      a = new GraphAdapter(host.current, {
+        onSelect: (id) => useStore.getState().set({ selectedId: id }),
+        onHover: setHover,
+        onContext: (id, x, y) => useStore.getState().set({ ctxMenu: { id, x, y }, selectedId: id }),
+        onViewport: (pan, zoom) => {
+          if (!miniRaf.current) {
+            miniRaf.current = requestAnimationFrame(() => {
+              miniRaf.current = 0;
+              if (adapter.current) setMini(adapter.current.mini());
+            });
+          }
+          const w = (NODE_W + 56) * zoom;
+          rails.current.forEach((el, i) => {
+            if (!el) return;
+            el.style.width = `${w}px`;
+            el.style.transform = `translateX(${pan.x + (COL_X[i] ?? 0) * zoom - w / 2}px)`;
           });
-        }
-        const w = (NODE_W + 56) * zoom;
-        rails.current.forEach((el, i) => {
-          if (!el) return;
-          el.style.width = `${w}px`;
-          el.style.transform = `translateX(${pan.x + (COL_X[i] ?? 0) * zoom - w / 2}px)`;
-        });
-      },
-    });
+        },
+      });
+    } catch (err) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- surface Cytoscape init failure in UI
+      setGraphError(err);
+      return;
+    }
     adapter.current = a;
     (host.current as HTMLElement & { __cy?: unknown }).__cy = a.cy;
     const ro = new ResizeObserver(() => {
@@ -178,11 +187,13 @@ export function GraphCanvas({ active }: { active: boolean }) {
     }
     a.setGods(f.gods ? godNodes(nodes, adj, 3).map((g) => g.id) : []);
     const key = JSON.stringify([f.kinds, f.statuses, f.hideHealthy, f.local && selectedId ? [selectedId, f.depth] : null]);
+    const timers: ReturnType<typeof setTimeout>[] = [];
     if (key !== lastFilterKey.current) {
       lastFilterKey.current = key;
-      setTimeout(() => a.fit(true), 40);
+      timers.push(setTimeout(() => a.fit(true), 40));
     }
-    setTimeout(() => setMini(a.mini()), 60);
+    timers.push(setTimeout(() => setMini(a.mini()), 60));
+    return () => timers.forEach(clearTimeout);
   }, [filters, selectedId, nodesRec, edgesRec, past]);
 
   useEffect(() => {
@@ -289,6 +300,11 @@ export function GraphCanvas({ active }: { active: boolean }) {
           ))}
         </div>
         <div ref={host} id="tour-causal-canvas" className="cy proof-room-canvas" role="img" aria-label={copy.canvas.graphAria} />
+        {graphError ? (
+          <div className="canvas-empty" style={{ pointerEvents: 'auto' }}>
+            <ErrorState error={graphError} onRetry={() => set({ listView: true })} />
+          </div>
+        ) : null}
 
         <div className="overlay">
           <div className="ov-toolbar canvas-tools" role="toolbar" aria-label="Graph tools">

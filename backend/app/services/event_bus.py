@@ -1,8 +1,11 @@
 import asyncio
+import logging
 import threading
 import time
 from typing import Dict, List, Optional, Any
 from app.models.events import SSEEventEnvelope
+
+logger = logging.getLogger("quorum.event_bus")
 
 
 class TenantEventBuffer:
@@ -44,24 +47,34 @@ class TenantEventBuffer:
             except RuntimeError:
                 current_loop = None
 
+            dead: List[Any] = []
             for s in list(self.subscribers):
                 try:
                     if isinstance(s, tuple):
                         q, loop = s
+                        if loop and loop.is_closed():
+                            dead.append(s)
+                            continue
                         if loop and loop.is_running() and current_loop != loop:
                             loop.call_soon_threadsafe(self._try_put, q, envelope)
                         else:
                             self._try_put(q, envelope)
                     else:
                         self._try_put(s, envelope)
-                except Exception:
-                    pass
+                except RuntimeError:
+                    dead.append(s)
+                except Exception as exc:
+                    logger.warning("Failed pushing event %s to subscriber on tenant %s: %s", event_type, self.tenant, exc)
+            for s in dead:
+                if s in self.subscribers:
+                    self.subscribers.remove(s)
 
             return envelope
 
     @staticmethod
     def _try_put(q: asyncio.Queue, envelope: SSEEventEnvelope) -> None:
         if q.full():
+            logger.warning("Subscriber queue overflow on seq=%s type=%s; dropping oldest event.", envelope.seq, envelope.type)
             try:
                 q.get_nowait()
             except asyncio.QueueEmpty:

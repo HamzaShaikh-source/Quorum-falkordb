@@ -64,6 +64,7 @@ export const copy = {
     forbiddenRole: 'Only a person can decide this.',
     forbiddenRoleScenario: 'This role can\'t run scenario steps. Use an auditor or human token.',
     generic: (code: string, message: string) => `${message} (${code})`,
+    unexpected: 'Something went wrong. Please try again.',
     panel: (endpoint: string) => `Couldn't load ${endpoint}.`,
   },
   history: {

@@ -146,6 +146,8 @@ def _is_trusted_proxy(host: str) -> bool:
                 if ip == tip:
                     return True
         except ValueError:
+            import logging
+            logging.getLogger("quorum.ratelimit").warning("Ignoring invalid TRUSTED_PROXIES entry: %r", t)
             continue
     return False
 

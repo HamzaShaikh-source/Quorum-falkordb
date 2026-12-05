@@ -1,11 +1,15 @@
+import logging
 import time
 from typing import Optional
 from fastapi import HTTPException, status
+
 from app.graph.queries import GraphStore
 from app.models.common import ErrorCode
 from app.models.graph import GraphNode
 from app.services.helpdesk import helpdesk_service, external_key
 from app.services.event_bus import event_bus
+
+logger = logging.getLogger("quorum.executor")
 
 
 class ActionExecutorService:
@@ -66,8 +70,9 @@ class ActionExecutorService:
                 payload=action.action.payload,
             )
         except Exception as exc:
+            logger.warning("Helpdesk execution transport error for action %s: %s: %s", action_id, type(exc).__name__, exc)
             with store._lock:
-                action.action.delivery_error = type(exc).__name__
+                action.action.delivery_error = f"{type(exc).__name__}: {exc}"[:200]
                 action.action.execution_lease_until = None
                 store.commit(request_id)
             raise HTTPException(
@@ -107,13 +112,21 @@ class ActionExecutorService:
                     detail={"error": {"code": ErrorCode.CONFLICT.value, "message": msg}},
                 )
             else:
+                upstream_status = int(resp.get("status") or 500)
+                detail_msg = str(resp.get("error") or resp.get("detail") or resp.get("message") or f"HTTP {upstream_status}")[:200]
+                logger.warning("Helpdesk returned HTTP %s for action %s: %s", upstream_status, action_id, detail_msg)
                 action.action.confirmed = False
-                action.action.delivery_error = str(resp.get("status") or 500)
+                action.action.delivery_error = f"HTTP {upstream_status}: {detail_msg}"[:200]
                 action.action.execution_lease_until = None
                 store.commit(request_id)
+                if 400 <= upstream_status < 500 and upstream_status not in (408, 429):
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        detail={"error": {"code": ErrorCode.VALIDATION.value, "message": f"External service rejected action payload ({upstream_status}): {detail_msg}"}},
+                    )
                 raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail={"error": {"code": ErrorCode.INTERNAL.value, "message": "Failed calling external service."}},
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail={"error": {"code": ErrorCode.UPSTREAM.value, "message": f"External service error ({upstream_status}): {detail_msg}"}},
                 )
 
 

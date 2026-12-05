@@ -62,14 +62,23 @@ def main():
             check(f"Python package {pkg}", False, "not installed", "pip install -r backend/requirements.txt")
     docker = shutil.which("docker")
     if docker:
-        r = subprocess.run([docker, "info"], capture_output=True, text=True, timeout=20)
-        check("Docker engine running", r.returncode == 0, "" if r.returncode == 0 else "docker is installed but the engine is not running", "Start Docker Desktop, then run this again")
+        try:
+            r = subprocess.run([docker, "info"], capture_output=True, text=True, timeout=20)
+            check("Docker engine running", r.returncode == 0, "" if r.returncode == 0 else "docker is installed but the engine is not running", "Start Docker Desktop, then run this again")
+        except subprocess.TimeoutExpired:
+            check("Docker engine running", False, "docker info timed out after 20s", "Restart Docker Desktop, then run this again")
     else:
         check("Docker installed", False, "not found", "Install Docker Desktop, or run FalkorDB another way and set QUORUM_FALKORDB_URL")
 
-    u = urlparse(FALKOR_URL)
-    host, port = u.hostname or "localhost", u.port or 6379
-    if not port_open(host, port):
+    try:
+        u = urlparse(FALKOR_URL)
+        host, port = u.hostname or "localhost", u.port or 6379
+    except ValueError as e:
+        check("FalkorDB reachable", False, f"Invalid QUORUM_FALKORDB_URL: {e}", "Fix QUORUM_FALKORDB_URL", required=True)
+        host, port = None, None
+    if host is None:
+        pass
+    elif not port_open(host, port):
         check("FalkorDB reachable", False, f"nothing is listening on {host}:{port}", "docker compose up -d falkordb", required=True)
     else:
         try:

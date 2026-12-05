@@ -68,8 +68,17 @@ def resolve_token(token: str) -> Optional[dict]:
     return {"tenant": tenant, "role": role, "agent_id": f"{role}_{tenant}"}
 
 
-def get_auth_context(authorization: Optional[str] = Header(None)) -> AuthContext:
-    if not authorization or authorization[:7].lower() != "bearer ":
+def get_auth_context(
+    authorization: Optional[str] = Header(None),
+    x_quorum_token: Optional[str] = Header(None, alias="X-Quorum-Token"),
+) -> AuthContext:
+    token = ""
+    if isinstance(authorization, str) and authorization[:7].lower() == "bearer ":
+        token = authorization[7:].strip()
+    elif isinstance(x_quorum_token, str) and x_quorum_token and not authorization:
+        token = x_quorum_token.strip()
+
+    if not token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail={
@@ -80,7 +89,6 @@ def get_auth_context(authorization: Optional[str] = Header(None)) -> AuthContext
             },
         )
 
-    token = authorization[7:].strip()
     info = resolve_token(token)
     if info:
         return AuthContext(tenant=info["tenant"], role=info["role"], agent_id=info.get("agent_id"), token=token, member_id=info.get("member_id"), team_id=info.get("team_id"))

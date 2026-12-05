@@ -58,9 +58,13 @@ TOOLS = CORE_TOOLS + COORD_TOOLS + CHAT_TOOLS
 
 def build_mcp_app():
     """Returns the streamable-HTTP ASGI app, or None when the `mcp` package (2.x) is not installed."""
+    import logging
+
+    logger = logging.getLogger("quorum.mcp_embed")
     try:
         from mcp.server.mcpserver import MCPServer
-    except Exception:
+    except Exception as exc:
+        logger.error("QUORUM_EMBED_MCP is enabled but MCPServer could not be imported: %s", exc)
         return None
     from app.services import mcp_tools
 
@@ -71,7 +75,8 @@ def build_mcp_app():
         from mcp.server.transport_security import TransportSecuritySettings
         security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
         return server.streamable_http_app(transport_security=security)
-    except Exception:
+    except Exception as exc:
+        logger.warning("TransportSecuritySettings unavailable, falling back to default MCP app: %s", exc)
         return server.streamable_http_app()
 
 

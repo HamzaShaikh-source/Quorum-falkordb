@@ -14,6 +14,7 @@ The console distinguishes real statements from in-process operations.
 """
 import hashlib
 import json
+import logging
 import re
 import threading
 import time
@@ -22,6 +23,8 @@ from typing import Any, Dict, List, Optional
 from app import db
 from app.models.graph import GraphEdge, GraphNode
 from app.models.handoffs import Handoff
+
+logger = logging.getLogger("quorum.persistence")
 
 _SAFE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -90,15 +93,25 @@ class Persister:
         ):
             try:
                 g.query(stmt)
-            except Exception:
-                pass  # already exists
+            except Exception as exc:
+                msg = str(exc).lower()
+                if "already indexed" in msg or "already exists" in msg:
+                    continue
+                if exc.__class__.__module__.split(".")[0] in ("redis", "falkordb"):
+                    raise db.FalkorUnavailable(f"{type(exc).__name__}: {exc}"[:300]) from exc
+                logger.warning("Index creation warning (%s): %s", stmt, exc)
         from app.services import embeddings
 
         if embeddings.provider_name() == "local":
             try:
                 g.query(f"CREATE VECTOR INDEX FOR (n:QNode) ON (n.embedding) OPTIONS {{dimension:{embeddings.DIM}, similarityFunction:'cosine'}}")
-            except Exception:
-                pass  # already exists
+            except Exception as exc:
+                msg = str(exc).lower()
+                if "already indexed" in msg or "already exists" in msg:
+                    return
+                if exc.__class__.__module__.split(".")[0] in ("redis", "falkordb"):
+                    raise db.FalkorUnavailable(f"{type(exc).__name__}: {exc}"[:300]) from exc
+                logger.warning("Vector index creation warning: %s", exc)
 
     # ---------- load ----------
     def load(self) -> bool:
@@ -107,35 +120,41 @@ class Persister:
         store = self.store
         checkpoint = self.graph.query("MATCH (s:QCheckpoint {id:'state'}) RETURN s.json").result_set
         if checkpoint:
-            state = json.loads(checkpoint[0][0])
-            if state.get("version") != 1:
-                raise ValueError("Unsupported recovery checkpoint version")
-            with store._lock:
-                store.nodes.clear()
-                for js in state["nodes"]:
-                    node = GraphNode.model_validate_json(js)
-                    store.nodes[node.id] = node
-                store.edges = [GraphEdge.model_validate_json(js) for js in state["edges"]]
-                store.handoffs = [Handoff.model_validate_json(js) for js in state["handoffs"]]
-                store.epoch = state["epoch"]
-                store.workspace = state["workspace"]
-                store.calls = state["calls"]
-                store.call_seq = max((c["id"] for c in store.calls), default=0)
-                store.agent_state = state["agent_state"]
-                self.checkpoint = _h(checkpoint[0][0])
-                # Compare projections too: a crash may have interrupted their sync.
-                self.nodes = {row[0]: "repair" for row in self.graph.query("MATCH (n:QNode) RETURN n.id").result_set}
-                self.edges = {row[0]: "repair" for row in self.graph.query("MATCH ()-[r]->() WHERE r.id IS NOT NULL RETURN r.id").result_set}
-                self.handoffs = {row[0]: "repair" for row in self.graph.query("MATCH (h:QHandoff) RETURN h.id").result_set}
-                self.calls = {row[0]: "repair" for row in self.graph.query("MATCH (c:QCall) RETURN c.id").result_set}
-                self.agents = {row[0]: "repair" for row in self.graph.query("MATCH (a:QAgent) RETURN a.id").result_set}
-                from app.services import embeddings
-                for node_id, vector, digest in self.graph.query("MATCH (n:QNode) RETURN n.id, n.embedding, n.emb").result_set:
-                    node = store.nodes.get(node_id)
-                    if node is not None and vector and digest == embeddings.digest_for(node):
-                        embeddings.seed_cache(node_id, digest, vector)
-                        self.emb[node_id] = digest
-            return True
+            try:
+                state = json.loads(checkpoint[0][0])
+                if state.get("version") != 1:
+                    raise ValueError(f"Unsupported recovery checkpoint version: {state.get('version')!r}")
+                with store._lock:
+                    store.nodes.clear()
+                    for js in state["nodes"]:
+                        node = GraphNode.model_validate_json(js)
+                        store.nodes[node.id] = node
+                    store.edges = [GraphEdge.model_validate_json(js) for js in state["edges"]]
+                    store.handoffs = [Handoff.model_validate_json(js) for js in state["handoffs"]]
+                    store.epoch = state["epoch"]
+                    store.workspace = state["workspace"]
+                    store.calls = state["calls"]
+                    store.call_seq = max((c["id"] for c in store.calls), default=0)
+                    store.agent_state = state["agent_state"]
+                    self.checkpoint = _h(checkpoint[0][0])
+                    self.epoch = store.epoch
+                    self.workspace = _h(json.dumps(store.workspace, sort_keys=True))
+                    # Compare projections too: a crash may have interrupted their sync.
+                    self.nodes = {row[0]: "repair" for row in self.graph.query("MATCH (n:QNode) RETURN n.id").result_set}
+                    self.edges = {row[0]: "repair" for row in self.graph.query("MATCH ()-[r]->() WHERE r.id IS NOT NULL RETURN r.id").result_set}
+                    self.handoffs = {row[0]: "repair" for row in self.graph.query("MATCH (h:QHandoff) RETURN h.id").result_set}
+                    self.calls = {row[0]: "repair" for row in self.graph.query("MATCH (c:QCall) RETURN c.id").result_set}
+                    self.agents = {row[0]: "repair" for row in self.graph.query("MATCH (a:QAgent) RETURN a.id").result_set}
+                    from app.services import embeddings
+                    for node_id, vector, digest in self.graph.query("MATCH (n:QNode) RETURN n.id, n.embedding, n.emb").result_set:
+                        node = store.nodes.get(node_id)
+                        if node is not None and vector and digest == embeddings.digest_for(node):
+                            embeddings.seed_cache(node_id, digest, vector)
+                            self.emb[node_id] = digest
+                return True
+            except Exception as exc:
+                logger.exception("Corrupted or unreadable QCheckpoint for tenant %s: %s", store.tenant, exc)
+                raise ValueError(f"Corrupted recovery checkpoint for tenant {store.tenant}: {exc}") from exc
         nodes = self.graph.query("MATCH (n:QNode) RETURN n.json, n.embedding, n.emb").result_set
         edges = self.graph.query("MATCH (:QNode)-[r]->(:QNode) WHERE r.id IS NOT NULL RETURN r.json").result_set
         hands = self.graph.query("MATCH (h:QHandoff) RETURN h.json").result_set
@@ -322,13 +341,16 @@ class Persister:
             e = edges_by_id[i]
             by_type.setdefault(_label(e.type.value), []).append({"id": e.id, "s": e.source, "t": e.target, "json": cur_edges[i]})
         for typ, rows in by_type.items():
-            self._q(
+            res = self._q(
                 f"upsert_{typ.lower()}_link",
                 f"UNWIND $rows AS row MATCH (a:QNode {{id: row.s}}), (b:QNode {{id: row.t}}) "
-                f"MERGE (a)-[r:{typ} {{id: row.id}}]->(b) SET r.json = row.json",
+                f"MERGE (a)-[r:{typ} {{id: row.id}}]->(b) SET r.json = row.json RETURN count(r)",
                 {"rows": rows},
                 request_id,
             )
+            matched = res.result_set[0][0] if res.result_set else 0
+            if matched < len(rows):
+                logger.warning("Edge sync for %s (%s) matched %d/%d rows; missing endpoint QNodes.", self.store.tenant, typ, matched, len(rows))
             n_stmts += 1
 
         if up_hands:
@@ -390,8 +412,10 @@ class Persister:
         """Delete this tenant's API graph entirely (used by tests and tenant reset)."""
         try:
             self.graph.delete()
-        except Exception:
-            pass
+        except Exception as exc:
+            msg = str(exc).lower()
+            if "not found" not in msg and "empty" not in msg and "no graph" not in msg:
+                logger.warning("Graph delete during wipe failed for %s: %s", self.store.tenant, exc)
         self.nodes, self.edges, self.handoffs, self.epoch, self.workspace, self.calls = {}, {}, {}, None, None, {}
         self.checkpoint = None
         self.agents, self.emb = {}, {}

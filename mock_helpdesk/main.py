@@ -8,8 +8,8 @@ Any later execute call with that key is rejected (409 Conflict), preventing late
 
 import threading
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
-from typing import Dict, Any, Optional
+from pydantic import BaseModel, field_validator
+from typing import Dict, Any, Optional, Union
 
 app = FastAPI(title="Quorum Mock Helpdesk")
 
@@ -24,8 +24,13 @@ class ExecuteRequest(BaseModel):
     idempotency_key: str
     action_type: str
     amount: Optional[float] = None
-    customer_id: Optional[str] = None
+    customer_id: Optional[Union[str, int]] = None
     details: Optional[Dict[str, Any]] = None
+
+    @field_validator("customer_id")
+    @classmethod
+    def _coerce_customer_id(cls, v: Optional[Union[str, int]]) -> Optional[str]:
+        return None if v is None else str(v)
 
 
 class CompensateRequest(BaseModel):

@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect } from 'react';
 import { copy } from '../copy';
+import { ErrorBoundary } from '../components/ErrorBoundary';
 import { Skeleton } from '../components/ui';
 import { Icon } from '../components/Icon';
 import { Crumbs } from '../components/Crumbs';
@@ -84,12 +85,14 @@ export function Console({ visible }: { visible: boolean }) {
           {tab === 'graph' && <Crumbs />}
         </div>
         <GraphCanvas active={visible && tab === 'graph'} />
-        <Suspense fallback={<div className="tab-fallback"><Skeleton lines={5} /></div>}>
-          {tab === 'mindmap' && <MindTab />}
-          {tab === 'diff' && <PromptDiff />}
-          {tab === 'ledger' && <Ledger />}
-          {tab === 'insights' && <Insights />}
-        </Suspense>
+        <ErrorBoundary inline label={tab} key={tab}>
+          <Suspense fallback={<div className="tab-fallback"><Skeleton lines={5} /></div>}>
+            {tab === 'mindmap' && <MindTab />}
+            {tab === 'diff' && <PromptDiff />}
+            {tab === 'ledger' && <Ledger />}
+            {tab === 'insights' && <Insights />}
+          </Suspense>
+        </ErrorBoundary>
       </main>
       <aside className="col right" aria-label="Inspector">
         <Containment />
